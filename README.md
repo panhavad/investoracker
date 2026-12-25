@@ -32,6 +32,18 @@ docker compose up -d --build
 
 Settings are optional and documented in [.env.example](.env.example).
 
+### Release package
+
+Every push to `main` runs the [Docker release](.github/workflows/docker-release.yml) workflow. It publishes `ghcr.io/panhavad/investoracker` only when all tests pass and the finished image starts correctly.
+
+| Tag | Meaning |
+| --- | --- |
+| `latest` | Newest push to `main` |
+| `1.0.1` | Version in `package.json`; replaced when the same version is pushed again |
+| `sha-abc1234` | One exact commit; use it to go back to an earlier build |
+
+`docker-compose.yml` still builds locally and does not use this package. Servers are never updated by the workflow. Images are built for `linux/amd64`.
+
 ## System structure
 
 ```mermaid
@@ -191,6 +203,18 @@ flowchart LR
   Admin --> Keys[License keys: generate any duration, revoke]
   Admin --> Settings[Settings: landing page, Google sign-in, price sources]
   Keys -- sent to --> User -- enters key --> Active[Account active again]
+```
+
+### Publish the Docker package
+
+```mermaid
+flowchart LR
+  P[Push to main] --> T[Tests, security tests,<br/>dependency audit]
+  T -- fail --> X[Stop, nothing published]
+  T -- pass --> B[Build the image]
+  B --> S[Start it and check health,<br/>version and page]
+  S -- fail --> X
+  S -- pass --> R[(ghcr.io package:<br/>latest, version, commit)]
 ```
 
 ### Updates without stale pages
