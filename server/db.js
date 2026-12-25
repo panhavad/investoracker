@@ -129,6 +129,9 @@ const MIGRATIONS = [
   `ALTER TABLE transactions ADD COLUMN paid_currency TEXT;
    ALTER TABLE transactions ADD COLUMN paid_money REAL;
    ALTER TABLE transactions ADD COLUMN paid_fee REAL;`,
+  // Japanese funds are quoted per 10,000 units; `hint` describes a Japanese name in English words.
+  `ALTER TABLE instruments ADD COLUMN price_units INTEGER NOT NULL DEFAULT 1;
+   ALTER TABLE instruments ADD COLUMN hint TEXT NOT NULL DEFAULT '';`,
 ];
 
 export function openDatabase(file) {

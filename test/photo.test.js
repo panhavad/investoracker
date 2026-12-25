@@ -1,3 +1,4 @@
+import { inUnits } from '../client/src/photo-text.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chooseInstrument, combine, combineTrades, fillGaps, layout, readTrade, readTrades, withFee } from '../client/src/photo-text.js';
@@ -246,4 +247,13 @@ test('Photo: Tokyo shares by code or name, with amounts in yen', () => {
 test('Photo: US shares paid in yen keep the yen amount and do not count as misread', () => {
   const result = read('moomoo\nAAPL Apple\nBuy\nFilled Qty 10\nAvg Price US$172.50\nTotal Paid \u00a5258,000');
   assert.deepEqual([result.quantity, result.money, result.currency, result.unsure], [10, 258000, 'JPY', false]);
+});
+
+test('A fund price per 10,000 units does not inflate the money or the units calculated from it', () => {
+  const fund = { priceUnits: 10_000 };
+  const read = { quantity: 46_937, price: 21_305, money: 46_937 * 21_305, calculated: 'money', unsure: false };
+  assert.equal(inUnits(read, fund).money, 99_999);
+  assert.equal(inUnits(read, { priceUnits: 1 }), read);
+  assert.equal(inUnits({ quantity: 100_000 / 21_305, price: 21_305, money: 100_000, calculated: 'quantity' }, fund).quantity, 46_937);
+  assert.equal(inUnits({ quantity: 46_937, price: 21_305, money: 100_000, calculated: null, unsure: true }, fund).unsure, false);
 });

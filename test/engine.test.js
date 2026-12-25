@@ -85,5 +85,7 @@ test('US listing file: test issues are skipped and share classes map to the pric
 test('Price import: plain lines, exchange exports with headers, quoted thousands and day-first dates', () => {
   assert.deepEqual(parsePrices('2025-01-15,9800\n15/02/2025;9900'), [{ date: '2025-01-15', close: 9800 }, { date: '2025-02-15', close: 9900 }]);
   assert.deepEqual(parsePrices('No,Trade Date,Open,Closing Price\n1,2025/1/5,"9,700","10,020"'), [{ date: '2025-01-05', close: 10020 }]);
+  assert.deepEqual(parsePrices('年月日,基準価額(円),純資産総額（百万円）,分配金,決算期\n2026年12月24日,36976,14534533,,'), [{ date: '2026-12-24', close: 36976 }]);
+  assert.deepEqual(parsePrices('iFree 225\n基準日,基準価額(円),基準価額（分配金再投資）(円)\n2018/10/31,"10,077",10100'), [{ date: '2018-10-31', close: 10077 }]);
   assert.throws(() => parsePrices('2025-01-15,abc'), /Line 1/);
 });

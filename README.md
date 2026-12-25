@@ -66,6 +66,8 @@ flowchart LR
   Yahoo["Yahoo Finance<br/>stocks, ETFs, funds, splits"]
   Nasdaq["nasdaqtrader.com<br/>US listings"]
   Jpx["jpx.co.jp<br/>Tokyo listings"]
+  Funds["Moomoo Japan, IMAJ<br/>Japanese fund list and codes"]
+  Mufg["Mitsubishi UFJ fund API<br/>Japanese fund prices"]
   Google["Google sign-in"]
 
   Browser --> Tunnel --> Static
@@ -81,6 +83,8 @@ flowchart LR
   Market --> Yahoo
   Market --> Nasdaq
   Market --> Jpx
+  Market --> Funds
+  Market --> Mufg
   Auth --> Google
 ```
 
@@ -99,7 +103,7 @@ flowchart LR
 | --- | --- | --- |
 | Cambodia CSX | Every listed company; new listings appear by themselves | companiesmarketcap.com: current prices and month-end closes since August 2022. Cambodian government open data portal: exact closes, some days late, and companies the site does not list |
 | Binance | Every coin traded against USDT, with USDT counted as one US dollar | Binance public market data, exact to the minute of your purchase |
-| Moomoo, including Moomoo Japan | All US stocks and ETFs, every Tokyo stock, ETF and REIT from the official JPX list, plus Hong Kong, Singapore, Australia, Malaysia and Canada through search | Yahoo Finance |
+| Moomoo, including Moomoo Japan | All US stocks and ETFs, every Tokyo stock, ETF and REIT from the official JPX list, plus Hong Kong, Singapore, Australia, Malaysia and Canada through search. Mutual funds: every fund on the official list of Moomoo Japan, and US, Hong Kong and Singapore funds through search | Yahoo Finance; Mitsubishi UFJ Asset Management for its own Japanese funds (such as eMAXIS); prices added by you for other Japanese funds |
 | Fidelity NetBenefits | US stocks, ETFs and mutual funds | Yahoo Finance |
 
 Known limits:
@@ -109,8 +113,10 @@ Known limits:
 - The terms of CompaniesMarketCap allow reuse for editorial purposes only and ask for permission for other uses. Ask them before offering this service to others.
 - Yahoo Finance is an unofficial source without a guarantee. If it fails, the last known prices stay in use, the failure is shown under Settings, and missing days are filled in later.
 - Employer-only funds without a public ticker (some 401(k) trusts) cannot be priced automatically and are not in the list.
+- **Most Japanese mutual funds need a price file from you.** Only Mitsubishi UFJ (98 of the 647 funds at Moomoo Japan) offers its prices to other programs. The official fund library covers all funds but forbids automatic collection, so for the others you download the price file there yourself and import it on the holding's page. Until then such a fund is shown at what you paid.
+- The Mitsubishi UFJ service answers for one day at a time. A new fund first gets daily prices around the purchase and for the last three months and weekly ones in between; the refreshes that follow fill in every day.
 - The USD/KHR feed has no old rates (it appears to begin around 2025) and limits how often it can be called. Older days use the first known rate, and a long period is completed over several refreshes.
-- Dividends and staking rewards are not tracked.
+- Dividends, fund payouts and staking rewards are not tracked.
 
 ## How profit is calculated
 
@@ -121,6 +127,7 @@ Known limits:
 - Every day since the purchase is stored. Charts longer than 600 days draw fewer points, keeping every high, low and trade day.
 - Fees are added to money put in, and taken off money withdrawn.
 - Average cost is used for what remains after a partial withdrawal.
+- Japanese funds are quoted per 10,000 units, as in the Moomoo app, and counted in whole units.
 - Quantities bought before a share split are adjusted to today's shares.
 - Foreign currency is converted with the rate of the day the money moved, and value with the rate of each charted day.
 
@@ -180,6 +187,22 @@ flowchart LR
 ```
 
 ![Portfolio in yen](docs/screenshots/overview-yen.png)
+
+### Moomoo mutual funds
+
+```mermaid
+flowchart LR
+  A[Add purchase, Moomoo, Funds] --> B[Search by name, code<br/>or English words]
+  B --> C{Kind of fund}
+  C -- US, Hong Kong, Singapore --> D[Daily prices from Yahoo Finance]
+  C -- Japan, Mitsubishi UFJ --> E[Prices from its public API,<br/>older days completed step by step]
+  C -- Japan, other companies --> F[Enter money and units,<br/>import the price file on the holding page]
+  D --> G[Profit for every day since the purchase]
+  E --> G
+  F --> G
+```
+
+![A Japanese mutual fund](docs/screenshots/fund-holding.png)
 
 ### Withdraw money
 
@@ -321,17 +344,17 @@ Run `npm test` whenever a feature is added, changed or removed. Every run is add
 ### Summary
 
 <!-- test-summary:start -->
-Full suite: **PASSED**, 83 of 83 passed on 2026-12-25 11:30 UTC (version 1.4.0).
+Full suite: **PASSED**, 86 of 86 passed on 2026-12-25 12:48 UTC (version 1.5.0).
 
 | Area | Passed | Failed |
 | --- | ---: | ---: |
 | accounts.test.js | 11 | 0 |
 | engine.test.js | 10 | 0 |
-| photo.test.js | 21 | 0 |
-| portfolio.test.js | 23 | 0 |
+| photo.test.js | 22 | 0 |
+| portfolio.test.js | 25 | 0 |
 | security.test.js | 18 | 0 |
 <!-- test-summary:end -->
 
 <!-- security-summary:start -->
-Security suite: **PASSED**, 18 of 18 passed on 2026-12-25 11:31 UTC (version 1.4.0). Dependency audit (npm audit, all packages): 0 critical, 0 high, 0 moderate, 0 low.
+Security suite: **PASSED**, 18 of 18 passed on 2026-12-25 12:49 UTC (version 1.5.0). Dependency audit (npm audit, all packages): 0 critical, 0 high, 0 moderate, 0 low.
 <!-- security-summary:end -->

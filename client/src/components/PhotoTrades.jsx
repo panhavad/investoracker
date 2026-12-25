@@ -3,6 +3,7 @@ import { ArrowDownToLine, ArrowUpRight, Banknote, CalendarDays, CircleAlert, Cir
 import { api, post } from '../api.js';
 import { useApp } from '../state.jsx';
 import { day, localDate, readTime } from '../format.js';
+import { inUnits } from '../photo-text.js';
 import { Loader } from './Loader.jsx';
 import { FeeField, feeBody, payableInYen, readNumber, tidy, UnitSwitch } from './TradeFields.jsx';
 import { Button, Field, FormError, PLATFORM, platformName, Segments, Tile, TimeField, useAction } from './ui.jsx';
@@ -18,8 +19,10 @@ export const doubtLines = (read) => [
 ].filter(Boolean);
 
 // Turns what was read into an editable entry. `saved` are the user's transactions, to notice entries recorded before.
-export function rowFrom({ read, instrument, candidates, symbol }, { photo, type, saved }) {
+export function rowFrom({ read: printed, instrument, candidates, symbol }, { photo, type, saved }) {
+  const read = inUnits(printed, instrument);
   const row = {
+    printed,
     key: nextKey++, paidIn: read.currency === 'JPY' ? 'JPY' : null, photo, symbol, instrument, candidates, include: true, error: null,
     type: read.type || type, date: read.date || '', time: read.time || NO_TIME,
     amount: read.money ? tidy(read.money, 8) : '', count: read.quantity ? tidy(read.quantity, 8) : '',
@@ -37,6 +40,13 @@ export function rowFrom({ read, instrument, candidates, symbol }, { photo, type,
   const same = instrument && saved.some((item) => item.instrumentId === instrument.id && item.type === row.type && item.date === read.date && (!read.time || readTime(item.time) === read.time) && Math.abs(item.quantity - read.quantity) <= Math.abs(read.quantity) * 1e-6);
   if (same) Object.assign(row, { include: false, notes: ['You have already recorded this one, so it is not selected.', ...row.notes] });
   return row;
+}
+
+// Another investment for an entry. Amounts the user has not touched follow the way its price is quoted.
+export function chooseFor(row, instrument) {
+  const [before, after] = [inUnits(row.printed, row.instrument), inUnits(row.printed, instrument)];
+  const follow = (value, key) => (value === tidy(before[key] || NaN, 8) ? tidy(after[key] || NaN, 8) : value);
+  return { ...row, instrument, symbol: instrument.symbol, error: null, amount: follow(row.amount, 'money'), count: follow(row.count, 'quantity') };
 }
 
 const problemIn = (row) =>

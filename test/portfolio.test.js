@@ -400,6 +400,67 @@ describe('Moomoo Japan', () => {
     assert.equal((await user.get('/api/instruments?platform=csx&market=JP')).status, 400);
   });
 
+  test('Moomoo funds: Japanese funds are found in English, priced per 10,000 units and never mixed up between companies', async () => {
+    const [mufg, other] = ['三菱UFJアセットマネジメント株式会社', '大和アセットマネジメント株式会社'];
+    const filler = Array.from({ length: 600 }, (_, i) => [`99${String(i).padStart(6, '0')}`, `予備ファンド${i}`, other]);
+    const nav = (date) => ([0, 6].includes(new Date(date).getUTCDay()) ? 0 : date <= daysAgo(300) ? 20_000 : 30_000);
+    app.source.funds = {
+      offered: [['eMAXIS Slim 全世界株式(オール・カントリー)', mufg], ['インデックスファンド225', other], ['毎月分配ファンド', other], ...filler.slice(0, 100).map(([, name]) => [name, other])],
+      codes: [['0331418A', 'ｅＭＡＸＩＳ　Ｓｌｉｍ　全世界株式（オール・カントリー）', mufg], ['02311881', 'インデックスファンド２２５', other], ...filler],
+      mufg: { '0331418A': { name: 'ｅＭＡＸＩＳ Ｓｌｉｍ 全世界株式（オール・カントリー）', nav, size: 9 }, '03311865': { name: 'インデックスファンド２２５', nav }, ...Object.fromEntries(filler.slice(0, 120).map(([code]) => [code, { name: code, nav }])) },
+    };
+    await app.market.refreshCatalog({ force: true });
+    const list = async (query) => (await user.get(`/api/instruments?platform=moomoo&${query}`)).data.items;
+    const [fund] = await list('type=fund&q=emaxis+all+country');
+    assert.deepEqual([fund.symbol, fund.currency, fund.priceUnits, fund.type], ['0331418A', 'JPY', 10_000, 'Mutual fund']);
+    assert.equal((await list(`q=${encodeURIComponent('ｅＭＡＸＩＳ 全世界')}`))[0].symbol, '0331418A');
+    assert.ok((await list('type=fund')).every((item) => item.type === 'Mutual fund'));
+    assert.equal((await user.get('/api/instruments?platform=moomoo&type=x')).status, 400);
+
+    // The same name at another company keeps its own code and does not get the other fund's prices.
+    const [namesake] = await list(`q=${encodeURIComponent('インデックスファンド225')}`);
+    assert.equal(namesake.symbol, '02311881');
+    assert.equal((await user.get(`/api/instruments/${namesake.id}`)).data.ownPrices, true);
+    const [uncoded] = await list(`q=${encodeURIComponent('毎月分配')}`);
+    assert.match(uncoded.symbol, /^MF[0-9A-F]{6}$/);
+    await app.market.refreshCatalog({ force: true });
+    assert.equal((await list(`q=${encodeURIComponent('毎月分配')}`)).length, 1);
+
+    const holder = await app.activeUser(user, 'funds');
+    const dayFrom = (days, wanted) => Array.from({ length: 7 }, (_, i) => daysAgo(days + i)).find((date) => wanted.includes(new Date(date).getUTCDay()));
+    const bought = dayFrom(400, [1, 2, 3, 4, 5]);
+    const before = app.source.calls.length;
+    assert.equal((await holder.post('/api/transactions', trade(fund.id, 'BUY', bought, { money: 100_000 }))).status, 201);
+    const calls = app.source.calls.slice(before).filter((url) => url.includes('mufg'));
+    assert.ok(calls.length < 160, `${calls.length} calls for more than a year`);
+    const [row] = (await holder.get('/api/portfolio/summary')).data.holdings;
+    assert.deepEqual([row.quantity, row.priceUnits, near(row.price, 3, 1e-9), row.value], [50_000, 10_000, true, 150_000]);
+
+    // A purchase on a day that is still weekly gets the price of that very day, and refreshing completes the rest.
+    app.source.funds.mufg['0331418A'].nav = (date) => nav(date) && nav(date) + Number(date.slice(8));
+    const later = dayFrom(203, [1, 2, 3, 4]);
+    const quote = (await holder.get(`/api/instruments/${fund.id}/quote?date=${later}&time=10:00&at=${later}T03:00:00.000Z`)).data;
+    assert.ok(near(quote.price * 10_000, 30_000 + Number(later.slice(8)), 0.001) && quote.asOf === later);
+    for (let pass = 0; pass < 9; pass++) await app.portfolio.refreshAll();
+    const stored = app.db.get("SELECT COUNT(*) AS n FROM prices WHERE series = 'mufg:0331418A' AND date >= ?", bought).n;
+    const weekdays = Array.from({ length: 408 }, (_, i) => daysAgo(i)).filter((date) => date >= bought && nav(date)).length;
+    assert.ok(stored >= weekdays - 1, `${stored} of ${weekdays}`);
+
+    // Without an open source the fund is worth what was paid, until its holder adds prices.
+    await holder.post('/api/transactions', trade(namesake.id, 'BUY', daysAgo(20), { money: 50_000, quantity: 25_000 }));
+    const own = async () => (await holder.get('/api/portfolio/summary')).data.holdings.find((item) => item.symbol === '02311881');
+    assert.deepEqual([(await own()).value, (await own()).priceSource], [50_000, 'trade']);
+    await holder.post(`/api/instruments/${namesake.id}/prices`, { prices: [{ date: daysAgo(3), close: 2.4 }] });
+    assert.deepEqual([Math.round((await own()).value), (await own()).priceAsOf], [60_000, daysAgo(3)]);
+  });
+
+  test('Moomoo funds elsewhere: search asks for the real currency and still leaves out unlisted shares', async () => {
+    app.source.yahoo['0P0001.HK'] = () => 8;
+    const { items } = (await user.get('/api/instruments?platform=moomoo&q=income+fund&type=fund')).data;
+    assert.deepEqual(items.map((item) => [item.symbol, item.currency]).sort(), [['0P0001.HK', 'USD'], ['INCFX', 'USD']]);
+    assert.equal((await user.get('/api/instruments?platform=moomoo&q=OTCINC')).data.items.length, 0);
+  });
+
   test('In yen, a fallen yen is profit on US shares and no change on Tokyo shares', async () => {
     await user.post('/api/transactions', trade(app.instrument('moomoo', '7203.T'), 'BUY', daysAgo(30), { quantity: 100, money: 300_000 }));
     await user.post('/api/transactions', trade(app.instrument('moomoo', 'AAPL'), 'BUY', daysAgo(30), { quantity: 10, money: 1000 }));

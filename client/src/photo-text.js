@@ -518,6 +518,17 @@ export function withFee(read, symbol) {
   return { ...read, fee: Number((read.feeAmount * read.price).toFixed(8)), feeUnit: null, feeConverted: symbol };
 }
 
+// Japanese funds print the price of 10,000 units, so what was calculated from it has to be scaled.
+export function inUnits(read, instrument) {
+  const units = instrument?.priceUnits || 1;
+  if (units === 1 || !read?.price) return read;
+  const scaled = { ...read };
+  if (read.calculated === 'money' && read.quantity) scaled.money = Math.round((read.quantity * read.price) / units);
+  if (read.calculated === 'quantity' && read.money) scaled.quantity = Math.round((read.money / read.price) * units);
+  scaled.unsure = Boolean(scaled.quantity && scaled.money && !close((scaled.quantity * read.price) / units, scaled.money, 0.02));
+  return scaled;
+}
+
 // --- Words and readings ----------------------------------------------------------------------------------------------
 
 function linesOf(words, slope) {

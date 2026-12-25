@@ -1,13 +1,13 @@
 import { useRef, useState } from 'react';
 import { Link, Navigate, useOutletContext, useParams } from 'react-router-dom';
 import {
-  ArrowDownToLine, ArrowUpRight, Award, Banknote, CalendarDays, CalendarPlus, ChevronRight, CircleDollarSign, FileUp, HandCoins, History, LineChart, Plus,
+  ArrowDownToLine, ArrowUpRight, Award, Banknote, CalendarDays, CalendarPlus, ChevronRight, CircleDollarSign, ExternalLink, FileUp, HandCoins, History, LineChart, Plus,
   RefreshCw, Table2, Tag, Trash2, TrendingDown, TrendingUp, Wallet,
 } from 'lucide-react';
 import { api, post, remove } from '../api.js';
 import { parsePrices } from '../prices.js';
 import { useAmount, useApp, useLoad } from '../state.jsx';
-import { ago, day, localDate, money, percent, plural, price, quantity, returnOf, share, tone } from '../format.js';
+import { ago, day, localDate, money, percent, perUnits, plural, quantity, returnOf, share, shortDay, tone, unitPrice } from '../format.js';
 import { Donut, PnlChart } from '../components/Chart.jsx';
 import { Loader, Loading } from '../components/Loader.jsx';
 import { HoldingsTable, TradeIcon, TradesTable } from '../components/Tables.jsx';
@@ -217,18 +217,33 @@ export function Transactions() {
   );
 }
 
+const MAX_PRICES = 5000;
+const FUND_LIBRARY = 'https://toushin-lib.fwg.ne.jp/FdsWeb/FDST999900';
+
+// Japanese exports are often written in Shift JIS instead of UTF-8.
+async function readText(file) {
+  const bytes = await file.arrayBuffer();
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder('shift_jis').decode(bytes);
+  }
+}
+
 function PriceModal({ instrument, onClose }) {
   const { toast, changed } = useApp();
   const { busy, error, progress, run } = useAction();
   const file = useRef(null);
-  const [mode, setMode] = useState('one');
+  const units = instrument.priceUnits || 1;
+  const [mode, setMode] = useState(units > 1 ? 'many' : 'one');
   const [date, setDate] = useState('');
   const [close, setClose] = useState('');
   const [content, setContent] = useState('');
   const submit = (event) => {
     event.preventDefault();
     run(async (report) => {
-      const prices = mode === 'one' ? [{ date, close: Number(close.replace(/,/g, '')) }] : parsePrices(content);
+      const read = mode === 'one' ? [{ date, close: Number(close.replace(/,/g, '')) }] : parsePrices(content);
+      const prices = read.sort((a, b) => (a.date < b.date ? -1 : 1)).slice(-MAX_PRICES).map((row) => ({ ...row, close: row.close / units }));
       const { saved } = await post(`/instruments/${instrument.id}/prices`, { prices }, report);
       toast(`${plural(saved, 'price')} saved, chart recalculated`);
       changed();
@@ -236,19 +251,19 @@ function PriceModal({ instrument, onClose }) {
     });
   };
   return (
-    <Modal title={`Add past prices for ${instrument.symbol}`} subtitle="They fill the days before automatic collection started, and only affect your own charts" onClose={onClose}>
+    <Modal title={`${instrument.ownPrices ? 'Add prices' : 'Add past prices'} for ${instrument.symbol}`} subtitle={instrument.ownPrices ? 'They only affect your own charts. Import a newer file at any time.' : 'They fill the days before automatic collection started, and only affect your own charts'} onClose={onClose}>
       <form onSubmit={submit}>
         <div className="modal-body">
           <Segments label="How to add" options={[{ value: 'one', label: 'One day', icon: CalendarPlus }, { value: 'many', label: 'Import CSV', icon: FileUp }]} value={mode} onChange={setMode} />
           {mode === 'one' ? (
             <div className="two">
               <Field label="Date" icon={CalendarDays} type="date" min="1990-01-01" max={localDate()} value={date} onChange={(event) => setDate(event.target.value)} required />
-              <Field label="Closing price" icon={Tag} inputMode="decimal" value={close} onChange={(event) => setClose(event.target.value)} placeholder={`0 ${instrument.currency}`} required />
+              <Field label={units > 1 ? `Price ${perUnits(instrument)}` : 'Closing price'} icon={Tag} inputMode="decimal" value={close} onChange={(event) => setClose(event.target.value)} placeholder={`0 ${instrument.currency}`} required />
             </div>
           ) : (
             <>
-              <Field as="textarea" label="Dates and closing prices" icon={Table2} rows={8} value={content} onChange={(event) => setContent(event.target.value)} placeholder={'date,close\n2025-01-15,9800\n2025-01-16,9820'} hint="One day per line. Day-first dates such as 15/01/2025 also work." required />
-              <input ref={file} type="file" accept=".csv,.txt" hidden onChange={async (event) => { const picked = event.target.files[0]; if (picked) setContent(await picked.text()); event.target.value = ''; }} />
+              <Field as="textarea" label="Dates and closing prices" icon={Table2} rows={8} value={content} onChange={(event) => setContent(event.target.value)} placeholder={'date,close\n2025-01-15,9800\n2025-01-16,9820'} hint={units > 1 ? `Prices ${perUnits(instrument)}. The price file of the fund library or the fund company can be used as it is.` : 'One day per line. Day-first dates such as 15/01/2025 also work.'} required />
+              <input ref={file} type="file" accept=".csv,.txt" hidden onChange={async (event) => { const picked = event.target.files[0]; if (picked) setContent(await readText(picked)); event.target.value = ''; }} />
               <Button icon={FileUp} onClick={() => file.current.click()}>Choose a file</Button>
             </>
           )}
@@ -275,6 +290,7 @@ export function Holding() {
   const instrument = info.data;
   const row = holdings.find((item) => item.instrumentId === id);
   const gap = row && instrument.platform === 'csx' && (!instrument.dailySince || row.firstDate < instrument.dailySince);
+  const lastOwn = own.data?.[0]?.date;
   const monthly = gap && instrument.firstMarketDate && instrument.firstMarketDate < instrument.dailySince;
 
   async function drop(date) {
@@ -291,7 +307,7 @@ export function Holding() {
       <div className="page-head">
         <div className="asset big">
           <Tile icon={PLATFORM[instrument.platform].icon} tint={PLATFORM[instrument.platform].tint} size={22} />
-          <div><h2>{instrument.symbol}</h2><p>{instrument.name}, <Link to={`/app/platform/${instrument.platform}`}>{instrument.currency === 'JPY' ? 'Moomoo Japan' : PLATFORM[instrument.platform].name}</Link></p></div>
+          <div><h2>{instrument.symbol}</h2><p>{instrument.name}{instrument.hint && ` (${instrument.hint})`}, <Link to={`/app/platform/${instrument.platform}`}>{instrument.currency === 'JPY' ? 'Moomoo Japan' : PLATFORM[instrument.platform].name}</Link></p></div>
         </div>
         <div className="actions">
           {row?.quantity > 0 && <Button icon={ArrowDownToLine} onClick={() => openTrade('WITHDRAW', { instrument })}>Withdraw money</Button>}
@@ -310,8 +326,8 @@ export function Holding() {
         <>
           <div className="stats">
             <Stat icon={Wallet} tint="blue" value={usd(row.valueUsd)} label="Value now" note={`${quantity(row.quantity)} held`} />
-            <Stat icon={Tag} tint="sky" value={price(row.price, row.currency)} label="Price now" note={row.priceSource === 'trade' ? 'Your own price' : `As of ${day(row.priceAsOf)}`} />
-            <Stat icon={ArrowUpRight} tint="purple" value={row.quantity > 0 ? price(row.averageCost, row.currency) : '-'} label="Average cost" note="Fees included" />
+            <Stat icon={Tag} tint="sky" value={unitPrice(row.price, row)} label="Price now" note={row.priceUnits > 1 ? `P${perUnits(row).slice(1)}, ${row.priceSource === 'trade' ? 'paid' : shortDay(row.priceAsOf)}` : row.priceSource === 'trade' ? 'Your own price' : `As of ${day(row.priceAsOf)}`} />
+            <Stat icon={ArrowUpRight} tint="purple" value={row.quantity > 0 ? unitPrice(row.averageCost, row) : '-'} label="Average cost" note="Fees included" />
             <Stat icon={Banknote} tint="purple" value={usd(row.investedUsd)} label="Money put in" note={`Since ${day(row.firstDate)}`} />
             <Stat icon={HandCoins} tint="amber" value={usd(row.withdrawnUsd)} label="Money withdrawn" note="After fees" />
             <Stat icon={row.pnlUsd < 0 ? TrendingDown : CircleDollarSign} tint={row.pnlUsd < 0 ? 'red' : 'green'} value={usd(row.pnlUsd, { sign: true })} className={tone(row.pnlUsd)} label="Profit and loss" note={percent(returnOf(row))} />
@@ -323,6 +339,14 @@ export function Holding() {
               <Button icon={CalendarPlus} onClick={() => setAdding(true)}>Add past prices</Button>
             </div>
           )}
+          {instrument.ownPrices && (
+            <div className="notice">
+              <FileUp size={18} />
+              <p>The company of this fund does not offer its prices to other programs. {lastOwn ? `Your prices reach ${day(lastOwn)}.` : 'Until you add prices, it is valued at what you paid.'} To update it, open the official fund library, find the fund by its name{!/^MF/.test(instrument.symbol) && <> (its code is <b>{instrument.symbol}</b>)</>}, download its price file (CSV) and import it here.</p>
+              <a className="button" href={FUND_LIBRARY} target="_blank" rel="noopener noreferrer"><ExternalLink size={16} />Fund library</a>
+              <Button kind="primary" icon={FileUp} onClick={() => setAdding(true)}>Import prices</Button>
+            </div>
+          )}
           <PnlChart key={id} scope={`instrument:${id}`} trades={trades.data || undefined} calculating={job} />
           <section className="card flush"><header className="card-head"><h2>Transactions</h2></header>{trades.data ? <TradesTable rows={trades.data} showAsset={false} /> : trades.error ? <LoadError error={trades.error} retry={trades.reload} /> : <Loading of={[trades]} skeleton="rows" />}</section>
           {(own.data?.length > 0 || (instrument.platform === 'csx' && !gap)) && (
@@ -330,7 +354,7 @@ export function Holding() {
               <header className="card-head"><div><h2>Prices you added</h2><p>Used only on days without a collected price</p></div><Button icon={CalendarPlus} onClick={() => setAdding(true)}>Add past prices</Button></header>
               <ul className="chips">
                 {own.data?.slice(0, 60).map((item) => (
-                  <li key={item.date}>{day(item.date)}<b>{price(item.close, instrument.currency)}</b><button className="icon-button small" aria-label={`Remove price of ${day(item.date)}`} onClick={() => drop(item.date)}><Trash2 size={14} /></button></li>
+                  <li key={item.date}>{day(item.date)}<b>{unitPrice(item.close, instrument)}</b><button className="icon-button small" aria-label={`Remove price of ${day(item.date)}`} onClick={() => drop(item.date)}><Trash2 size={14} /></button></li>
                 ))}
               </ul>
               {own.data?.length > 60 && <p className="quiet">and {own.data.length - 60} older prices</p>}

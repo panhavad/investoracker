@@ -9,12 +9,12 @@ export const daysAgo = (days) => addDays(TODAY, -days);
 const DAY = 86_400_000;
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
-// A minimal Excel file with the columns of the JPX listing.
-export function jpxFile(rows) {
+// A minimal Excel file, by default with the columns of the JPX listing.
+export function jpxFile(rows, titles = [['Effective Date', 'Local Code', 'Name (English)', 'Section/Products']]) {
   const strings = [];
   const cell = (value, column, row) => `<c r="${column}${row}" t="s"><v>${strings.push(value) - 1}</v></c>`;
-  const sheet = `<worksheet><sheetData>${[['Effective Date', 'Local Code', 'Name (English)', 'Section/Products'], ...rows].map((values, i) => `<row r="${i + 1}">${values.map((value, j) => cell(value, 'ABCD'[j], i + 1)).join('')}</row>`).join('')}</sheetData></worksheet>`;
-  const files = [['xl/worksheets/sheet1.xml', sheet], ['xl/sharedStrings.xml', `<sst>${strings.map((value) => `<si><t>${value.replace(/&/g, '&amp;')}</t></si>`).join('')}</sst>`]];
+  const sheet = `<worksheet><sheetData>${[...titles, ...rows].map((values, i) => `<row r="${i + 1}">${values.map((value, j) => cell(value, 'ABCDE'[j], i + 1)).join('')}</row>`).join('')}</sheetData></worksheet>`;
+  const files = [['xl/worksheets/sheet1.xml', sheet], ['xl/sharedStrings.xml', `<sst>${strings.map((value) => `<si><t>${value.replace(/&/g, '&amp;')}</t><rPh sb="0" eb="1"><t>ヨミ</t></rPh></si>`).join('')}</sst>`]];
   const parts = [];
   const directory = [];
   let offset = 0;
@@ -56,6 +56,8 @@ export function fakeMarket() {
     // companiesmarketcap.com: { SYMBOL: { usd, history: [[date, riel, rate]] } }
     site: null,
     jpx: null,
+    // Moomoo Japan's fund list: { offered: [[name, company]], codes: [[code, name, company]], mufg: { code: { name, nav(date) } } }
+    funds: null,
     fx: () => 8,
     google: null,
   };
@@ -65,6 +67,16 @@ export function fakeMarket() {
     if (url.host === 'oauth2.googleapis.com') return json(market.google || {}, market.google ? 200 : 400);
     if (market.down) throw new Error('network down');
     if (url.host === 'www.jpx.co.jp') return market.jpx ? new Response(market.jpx) : json({}, 404);
+    if (url.host === 'www.moomoo.com' || url.host === 'www.imaj.or.jp' || url.host === 'developer.am.mufg.jp') {
+      if (!market.funds) return json({}, 503);
+      if (url.host === 'www.moomoo.com') return new Response(`<table><tr><td>取扱本数</td><td>ファンド名称</td><td>運用会社名</td></tr>${market.funds.offered.map(([name, company], i) => `<tr><td>${i + 1}</td><td>${name.replace(/&/g, '&amp;')}</td><td>${company}</td><td>〇</td><td>〇</td></tr>`).join('')}</table>`);
+      if (url.host === 'www.imaj.or.jp') return new Response(jpxFile(market.funds.codes.map(([code, name, company]) => ['20230621', '追加', code, name, company]), [['対象商品リスト'], ['リスト更新日', '追加・変更の別', '投信協会ファンドコード', 'ファンド名称', '運用会社名']]));
+      const row = (code, date) => ({ association_fund_cd: code, fund_name: market.funds.mufg[code].name, base_date: date.replaceAll('-', ''), nav: market.funds.mufg[code].nav(date), netassets: market.funds.mufg[code].size || 1 });
+      const [, code] = url.pathname.match(/association_fund_cd\/(\w+)/) || [];
+      const date = url.pathname.match(/base_date\/(\d{8})/)?.[1].replace(/(\d{4})(\d{2})/, '$1-$2-') || TODAY;
+      const rows = (code ? [code] : Object.keys(market.funds.mufg)).map((item) => row(item, date)).filter((item) => item.nav > 0);
+      return json({ result: { status: rows.length ? 200 : 404 }, datasets: rows.length ? rows : null });
+    }
     if (url.host === 'companiesmarketcap.com') {
       if (!market.site) return json({}, 503);
       const slug = url.pathname.split('/')[1];
@@ -76,6 +88,7 @@ export function fakeMarket() {
     if (url.pathname.endsWith('/exchange-rate') && market.khr(url.searchParams.get('date')) === null) return json({}, 404);
     if (url.pathname.endsWith('/exchange-rate')) return json({ data: { average: market.khr(url.searchParams.get('date')) } });
     if (url.pathname.includes('/finance/search')) {
+      if (/income/i.test(url.searchParams.get('q'))) return json({ quotes: [{ symbol: '0P0001.HK', longname: 'Income Fund USD', quoteType: 'MUTUALFUND', exchange: 'HKG' }, { symbol: 'INCFX', longname: 'Income Fund', quoteType: 'MUTUALFUND', exchange: 'NAS' }, { symbol: 'OTCINC', longname: 'Income Corp', quoteType: 'EQUITY', exchange: 'PNK' }] });
       return json({ quotes: [{ symbol: '0700.HK', longname: 'Tencent Holdings Limited', quoteType: 'EQUITY', exchange: 'HKG' }, { symbol: 'EVIL', longname: 'Unsupported venue', quoteType: 'EQUITY', exchange: 'XXX' }] });
     }
     if (url.pathname.includes('/finance/chart/')) {
@@ -84,13 +97,13 @@ export function fakeMarket() {
       if (!close) return json({ chart: { result: null } }, 404);
       const timestamp = [];
       const closes = [];
-      for (let time = Number(url.searchParams.get('period1')) * 1000; time <= Date.parse(`${TODAY}T00:00:00Z`); time += DAY) {
+      for (let time = Number(url.searchParams.get('period1') || Date.parse(TODAY) / 1000) * 1000; time <= Date.parse(`${TODAY}T00:00:00Z`); time += DAY) {
         timestamp.push(time / 1000);
         closes.push(close(new Date(time).toISOString().slice(0, 10)));
       }
-      const from = new Date(Number(url.searchParams.get('period1')) * 1000).toISOString().slice(0, 10);
+      const from = new Date(Number(url.searchParams.get('period1') || 0) * 1000).toISOString().slice(0, 10);
       const splits = Object.fromEntries((market.splits[symbol] || []).filter((split) => split.date >= from).map((split) => [split.date, { date: Date.parse(`${split.date}T00:00:00Z`) / 1000, numerator: split.ratio, denominator: 1 }]));
-      return json({ chart: { result: [{ meta: { gmtoffset: 0, regularMarketPrice: closes.at(-1), regularMarketTime: timestamp.at(-1) }, timestamp, events: { splits }, indicators: { quote: [{ close: closes }] } }] } });
+      return json({ chart: { result: [{ meta: { gmtoffset: 0, currency: 'USD', regularMarketPrice: closes.at(-1), regularMarketTime: timestamp.at(-1) }, timestamp, events: { splits }, indicators: { quote: [{ close: closes }] } }] } });
     }
     if (url.pathname.endsWith('/klines')) {
       const close = market.binance[url.searchParams.get('symbol')];

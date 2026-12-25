@@ -3,11 +3,11 @@ import { ArrowDownToLine, ArrowLeft, ArrowUpRight, Banknote, CalendarDays, Chevr
 import { createProgress, nested } from '../../../shared/progress.js';
 import { api, post, put } from '../api.js';
 import { loadPart } from '../parts.js';
-import { chooseInstrument, combineTrades, readTrades, withFee } from '../photo-text.js';
+import { chooseInstrument, combineTrades, inUnits, readTrades, withFee } from '../photo-text.js';
 import { useApp } from '../state.jsx';
-import { day, exactTime, localDate, localTime, price, quantity, readTime } from '../format.js';
+import { day, exactTime, localDate, localTime, perUnits, price, quantity, readTime, unitPrice as shownPrice } from '../format.js';
 import { Loader, Loading } from './Loader.jsx';
-import { doubtLines, PhotoTrades, rowFrom, savedTransactions } from './PhotoTrades.jsx';
+import { chooseFor, doubtLines, PhotoTrades, rowFrom, savedTransactions } from './PhotoTrades.jsx';
 import { FeeField, feeBody, payableInYen, readNumber, tidy, toNumber, UnitSwitch } from './TradeFields.jsx';
 import { Button, Empty, Field, FormError, LoadError, Modal, PLATFORM, platformName, Segments, Tile, TimeField, useAction } from './ui.jsx';
 
@@ -22,8 +22,8 @@ function LoadMore({ onVisible }) {
   return <div ref={ref} className="load-more" />;
 }
 
-// Moomoo lists the shares of several countries; the other platforms have one list.
-const MARKETS = { moomoo: [{ value: '', label: 'All' }, { value: 'US', label: 'US', currency: 'USD' }, { value: 'JP', label: 'Japan', currency: 'JPY' }, { value: 'HK', label: 'Hong Kong', currency: 'HKD' }] };
+// Moomoo lists the shares of several countries, and mutual funds; the other platforms have one list.
+const MARKETS = { moomoo: [{ value: '', label: 'All' }, { value: 'US', label: 'US', currency: 'USD' }, { value: 'JP', label: 'Japan', currency: 'JPY' }, { value: 'HK', label: 'Hong Kong', currency: 'HKD' }, { value: 'FUND', label: 'Funds', fund: true }] };
 
 const EMPTY_LIST = { items: [], more: false, loading: true, error: null, progress: { percent: 0, label: '' } };
 
@@ -39,13 +39,13 @@ function Picker({ type, holdings, platform: initial, query: firstQuery = '', onP
 
   async function load(offset = 0) {
     const current = ++turn.current;
-    const label = query.trim() ? `Searching ${PLATFORM[platform].name} for "${query.trim()}"` : `Loading ${offset ? 'more of ' : ''}the ${country?.value === 'JP' ? 'Moomoo Japan' : PLATFORM[platform].name} list`;
+    const label = query.trim() ? `Searching ${PLATFORM[platform].name} for "${query.trim()}"` : `Loading ${offset ? 'more of ' : ''}the ${country?.value === 'JP' ? 'Moomoo Japan' : country?.fund ? 'Moomoo fund' : PLATFORM[platform].name} list`;
     const report = (fraction) => {
       if (current === turn.current) setList((previous) => ({ ...previous, progress: { percent: Math.floor(fraction * 100), label } }));
     };
     setList((previous) => ({ ...previous, loading: true, error: null, progress: { percent: 0, label } }));
     try {
-      const data = await api(`/instruments?${new URLSearchParams({ platform, q: query.trim(), offset, ...(country ? { market } : {}) })}`, { report });
+      const data = await api(`/instruments?${new URLSearchParams({ platform, q: query.trim(), offset, ...(country?.fund ? { type: 'fund' } : country ? { market } : {}) })}`, { report });
       if (current === turn.current) setList((previous) => ({ ...previous, items: offset ? [...previous.items, ...data.items] : data.items, more: data.more, loading: false, error: null }));
     } catch (error) {
       if (current === turn.current) setList((previous) => ({ ...previous, loading: false, error }));
@@ -59,7 +59,7 @@ function Picker({ type, holdings, platform: initial, query: firstQuery = '', onP
 
   const match = query.trim().toLowerCase();
   const items = owned
-    ? holdings.filter((row) => row.platform === platform && (!country || row.currency === country.currency) && row.quantity > 0 && `${row.symbol} ${row.name}`.toLowerCase().includes(match)).map((row) => ({ ...row, id: row.instrumentId }))
+    ? holdings.filter((row) => row.platform === platform && (!country || (country.fund ? row.type === 'Mutual fund' : row.currency === country.currency)) && row.quantity > 0 && `${row.symbol} ${row.name}`.toLowerCase().includes(match)).map((row) => ({ ...row, id: row.instrumentId }))
     : list.items;
 
   return (
@@ -71,8 +71,8 @@ function Picker({ type, holdings, platform: initial, query: firstQuery = '', onP
           </button>
         ))}
       </div>
-      {markets && <div className="market-filter"><Segments label="Country" options={markets} value={market} onChange={(value) => { if (value !== market) { setMarket(value); setList(EMPTY_LIST); } }} /></div>}
-      <Field label={owned ? 'Find a holding' : 'Find a stock, fund or coin'} icon={Search} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Name or symbol" autoComplete="off" autoFocus />
+      {markets && <div className="market-filter"><Segments label="Country or kind" options={markets} value={market} onChange={(value) => { if (value !== market) { setMarket(value); setList(EMPTY_LIST); } }} /></div>}
+      <Field label={owned ? 'Find a holding' : 'Find a stock, fund or coin'} icon={Search} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={country?.fund ? 'Name, code, or US equity' : 'Name or symbol'} autoComplete="off" autoFocus />
       <div className="pick-list" aria-busy={!owned && list.loading}>
         {!owned && list.error ? (
           <LoadError error={list.error} retry={() => load()} />
@@ -81,7 +81,7 @@ function Picker({ type, holdings, platform: initial, query: firstQuery = '', onP
             {items.map((item) => (
               <button key={item.id} type="button" onClick={() => onPick(item)}>
                 <b>{item.symbol}</b>
-                <span>{item.name}</span>
+                <span title={item.name}>{item.name}{item.hint && <i>{item.hint}</i>}</span>
                 <small>{owned ? `${quantity(item.quantity)} held` : [item.type, item.exchange].filter((part, index, all) => part && all.indexOf(part) === index).join(' / ')}</small>
                 <ChevronRight size={16} />
               </button>
@@ -99,7 +99,7 @@ function Picker({ type, holdings, platform: initial, query: firstQuery = '', onP
 }
 
 function Details({ type, instrument, trade, photo, onSaved, onBack }) {
-  const read = photo?.read;
+  const read = inUnits(photo?.read, instrument);
   const { toast, changed } = useApp();
   const { busy, error, progress, run } = useAction();
   const [date, setDate] = useState(read?.date || trade?.date || localDate());
@@ -118,6 +118,8 @@ function Details({ type, instrument, trade, photo, onSaved, onBack }) {
   const buying = type === 'BUY';
   const currency = paidIn || instrument.currency;
   const digits = ['KHR', 'JPY'].includes(currency) ? 0 : 2;
+  // Japanese funds are sold in whole units and quoted per 10,000 of them.
+  const units = instrument.priceUnits || 1;
 
   const when = new Date(`${date}T${time}`);
   const at = Number.isNaN(when.getTime()) ? null : when.toISOString();
@@ -163,9 +165,9 @@ function Details({ type, instrument, trade, photo, onSaved, onBack }) {
       if (auto === 'amount') setAmount('');
       return;
     }
-    if (auto === 'count') setCount(toNumber(amount) > 0 ? tidy(toNumber(amount) / unitPrice, 8) : '');
+    if (auto === 'count') setCount(toNumber(amount) > 0 ? tidy(toNumber(amount) / unitPrice, units > 1 ? 0 : 8) : '');
     if (auto === 'amount') setAmount(toNumber(count) > 0 ? tidy(toNumber(count) * unitPrice, digits) : '');
-  }, [unitPrice, auto, amount, count, digits]);
+  }, [unitPrice, auto, amount, count, digits, units]);
 
   function editAmount(value) {
     setAmount(value);
@@ -209,13 +211,13 @@ function Details({ type, instrument, trade, photo, onSaved, onBack }) {
           <small>{platformName(instrument)}, {instrument.currency}</small>
         </div>
         <div className="two">
-          <Field label={buying ? 'Date bought' : 'Date withdrawn'} icon={CalendarDays} type="date" min="1990-01-01" max={localDate()} value={date} onChange={(event) => setDate(event.target.value)} required />
+          <Field label={buying ? 'Date bought' : 'Date withdrawn'} icon={CalendarDays} type="date" min="1990-01-01" max={localDate()} value={date} onChange={(event) => setDate(event.target.value)} hint={units > 1 ? 'The contract date, 約定日 in the app' : undefined} required />
           <TimeField value={time} onChange={setTime} />
         </div>
         <div className="quote" aria-live="polite">
           <Tag size={17} />
           {quote.loading ? <Loader {...quote.progress} />
-            : quote.price ? <span>{buying || !quote.held ? '' : `Held then: ${quantity(quote.held)}. `}Price then: <b>{price(quote.price, instrument.currency)}</b>{paidIn && unitPrice ? `, or ${price(unitPrice, paidIn)}` : ''} <small>({quote.asOf?.length > 10 ? exactTime(quote.asOf) : day(quote.asOf)})</small></span>
+            : quote.price ? <span>{buying || !quote.held ? '' : `Held then: ${quantity(quote.held)}. `}Price then: <b>{shownPrice(quote.price, instrument)}</b>{units > 1 && ` ${perUnits(instrument)}`}{paidIn && unitPrice ? `, or ${price(unitPrice, paidIn)}` : ''} <small>({quote.asOf?.length > 10 ? exactTime(quote.asOf) : day(quote.asOf)})</small></span>
             : <span>{quote.error || `No stored price for ${instrument.symbol} on this date. Enter both the money and the quantity.`}</span>}
         </div>
         <div className="two">
@@ -223,11 +225,11 @@ function Details({ type, instrument, trade, photo, onSaved, onBack }) {
             action={payable && <UnitSwitch label="Money in" options={[instrument.currency, 'JPY']} value={currency} onChange={changePaidIn} />} />
           <Field
             label="Quantity" icon={Coins} inputMode="decimal" value={count} onChange={(event) => editCount(event.target.value)} placeholder="0"
-            hint={auto === 'count' && count ? 'Calculated from the price. You can change it.' : 'Shares, units or coins'}
+            hint={auto === 'count' && count ? 'Calculated from the price. You can change it.' : units > 1 ? 'Units, 口 in the app' : 'Shares, units or coins'}
             action={!buying && quote.held > 0 && <button type="button" className="link" onClick={() => { setCount(String(quote.held)); setAuto('amount'); }}>Withdraw all</button>}
           />
         </div>
-        {far && <p className="note warn">That works out to {price(implied, currency)} each, against a market price of {price(unitPrice, currency)}. Check the numbers before saving.</p>}
+        {far && <p className="note warn">That works out to {shownPrice(implied, instrument, currency)} {perUnits(instrument) || 'each'}, against a market price of {shownPrice(unitPrice, instrument, currency)}. Check the numbers before saving.</p>}
         <div className="two">
           <FeeField value={fee} unit={feeUnit} onValue={setFee} onUnit={setFeeUnit} currency={currency} amount={amount} hint={buying ? 'Added to the money put in' : 'Taken off the money withdrawn'} />
           <Field label="Note (optional)" icon={NotebookPen} value={note} maxLength={200} onChange={(event) => setNote(event.target.value)} placeholder="Anything to remember" />
@@ -248,7 +250,7 @@ const FIELDS = ['date', 'time', 'quantity', 'money'];
 
 function PhotoSummary({ photo, instrument }) {
   const [large, setLarge] = useState(false);
-  const { read } = photo;
+  const read = inUnits(photo.read, instrument);
   const filled = [...FIELDS.filter((key) => read[key] !== null), ...(read.fee !== null || read.feePercent !== null ? ['fee'] : [])];
   const missing = FIELDS.filter((key) => read[key] === null);
   const other = instrument && photo.guess && photo.guess !== instrument.symbol ? photo.guess : null;
@@ -366,7 +368,7 @@ export function TradeModal({ type: firstType, instrument: preset, trade, platfor
       <Modal key="several" large title="Trades from your photos" subtitle={row ? `Choose the investment for ${row.symbol || 'this entry'}` : 'Nothing is saved until you confirm'} onClose={onClose}>
         {row ? (
           <>
-            <Picker type="BUY" holdings={holdings} platform={row.instrument?.platform || row.candidates[0]?.platform || platform} query={row.symbol} onPick={(item) => { setRows((rows) => rows.map((other) => (other.key === picking ? { ...other, instrument: item, symbol: item.symbol, error: null } : other))); setPicking(null); }} />
+            <Picker type="BUY" holdings={holdings} platform={row.instrument?.platform || row.candidates[0]?.platform || platform} query={row.symbol} onPick={(item) => { setRows((rows) => rows.map((other) => (other.key === picking ? chooseFor(other, item) : other))); setPicking(null); }} />
             <footer><Button icon={ArrowLeft} onClick={() => setPicking(null)}>Back to the list</Button></footer>
           </>
         ) : (

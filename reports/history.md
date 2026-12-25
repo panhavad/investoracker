@@ -44,3 +44,5 @@
 | 2026-12-25 11:29 UTC | 1.4.0 | Full | 83 | 0 | PASSED |
 | 2026-12-25 11:30 UTC | 1.4.0 | Full | 83 | 0 | PASSED |
 | 2026-12-25 11:31 UTC | 1.4.0 | Security | 18 | 0 | PASSED |
+| 2026-12-25 12:48 UTC | 1.5.0 | Full | 86 | 0 | PASSED |
+| 2026-12-25 12:49 UTC | 1.5.0 | Security | 18 | 0 | PASSED |

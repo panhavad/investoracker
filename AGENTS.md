@@ -14,6 +14,7 @@ Read this whole file before doing any work here, in every session. **Owner requi
 - On CSX pictures, "Current Security" is the number of shares.
 - CSX prices come from https://companiesmarketcap.com/.
 - Moomoo includes Moomoo Japan, and the Japanese yen (JPY) is supported.
+- Moomoo includes its mutual funds as well.
 - After an entry, go through all price history up to now and fill in profit and loss from the purchase time to now. When this takes time, show the user that the calculation is running in the background.
 - Draw the graph from the purchase date to now, and store every calculated profit and loss point.
 - The user can enter money they withdraw, so the figures stay real.
@@ -81,6 +82,8 @@ Read this whole file before doing any work here, in every session. **Owner requi
 - Photos are read in the browser (`client/src/photo.js`, rules in `client/src/photo-text.js`) and are never uploaded or sent to another service. Only fill in what is printed, and let the user check it before saving.
 - The interface saves entries with `background: true`; `calculateLater` in `server/portfolio.js` then does the slow work. Keep the older form without it working.
 - Moomoo Japan is part of the platform `moomoo`: Tokyo shares have the currency JPY and a symbol such as `7203.T`. Show its name with `platformName` (`client/src/components/ui.jsx`).
+- Mutual funds of Moomoo Japan (`server/market/funds.js`) are quoted per 10,000 units: prices are stored per unit with `price_units` 10,000, and the interface shows them with `unitPrice` (`client/src/format.js`). Match funds by name and company, because two companies can use the same fund name.
+- Japanese fund prices come only from the public API of Mitsubishi UFJ Asset Management. The fund library (toushin-lib.fwg.ne.jp) forbids automatic collection and the other companies reserve their data: do not collect from them, let the user import the file (provider `manual`).
 - Never convert portfolio totals with today's rate. Views in KHR or JPY use the rate of each day (`pointsIn` in `server/portfolio.js`), otherwise a currency move shows a false profit.
 - Use the color variables in `client/src/styles.css`, never fixed colors, so both themes work.
 - Every new API route needs `requireActive` or `requireAdmin`, and every portfolio query must filter by the signed-in user.

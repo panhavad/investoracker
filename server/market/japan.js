@@ -8,7 +8,7 @@ const LIMIT = 40 * 1024 * 1024;
 function unzip(buffer) {
   let end = buffer.length - 22;
   while (end >= 0 && buffer.readUInt32LE(end) !== 0x06054b50) end--;
-  if (end < 0) throw new Error('The JPX listing is not an Excel file');
+  if (end < 0) throw new Error('The list is not an Excel file');
   const files = new Map();
   let entry = buffer.readUInt32LE(end + 16);
   for (let count = buffer.readUInt16LE(end + 10); count > 0; count--) {
@@ -29,10 +29,11 @@ const decode = (text) => text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replac
 export function readSheet(buffer) {
   const files = unzip(buffer);
   const read = (name) => {
-    if (!files.has(name)) throw new Error('The JPX listing has an unexpected layout');
+    if (!files.has(name)) throw new Error('The Excel file has an unexpected layout');
     return files.get(name)();
   };
-  const shared = [...read('xl/sharedStrings.xml').matchAll(/<si>([\s\S]*?)<\/si>/g)].map((item) => decode([...item[1].matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)].map((part) => part[1]).join('')));
+  // Japanese cells also carry their phonetic reading (rPh), which is not part of the text.
+  const shared = [...read('xl/sharedStrings.xml').matchAll(/<si>([\s\S]*?)<\/si>/g)].map((item) => decode([...item[1].replace(/<rPh[\s\S]*?<\/rPh>/g, '').matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)].map((part) => part[1]).join('')));
   return [...read('xl/worksheets/sheet1.xml').matchAll(/<row [^>]*>([\s\S]*?)<\/row>/g)].map((row) => {
     const cells = {};
     for (const [, column, attributes, content = ''] of row[1].matchAll(/<c r="([A-Z]+)\d+"([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {

@@ -53,6 +53,13 @@ export const FIDELITY_FUNDS = [
   ['FBALX', 'Fidelity Balanced Fund'], ['FDKLX', 'Fidelity Freedom Index 2060 Fund'], ['FIPFX', 'Fidelity Freedom Index 2050 Fund'],
 ];
 
+// Funds offered to investors outside Japan. Others are found through search.
+export const MOOMOO_FUNDS = [
+  ['VTSAX', 'Vanguard Total Stock Market Index Fund Admiral Shares'], ['VFIAX', 'Vanguard 500 Index Fund Admiral Shares'], ['VTIAX', 'Vanguard Total International Stock Index Fund Admiral Shares'],
+  ['VBTLX', 'Vanguard Total Bond Market Index Fund Admiral Shares'], ['SWPPX', 'Schwab S&P 500 Index Fund'], ['FXAIX', 'Fidelity 500 Index Fund'], ['FCNTX', 'Fidelity Contrafund'],
+  ['0P0000X7WR', 'Allianz Income and Growth AM USD', 'USD', 'Offshore'], ['0P0000Y61U.HK', 'Allianz Income and Growth AM HKD', 'HKD', 'Hong Kong'], ['0P0001PDPJ', 'CSOP USD Money Market', 'USD', 'Offshore'],
+];
+
 export const POPULAR_JP = [
   ['7203.T', 'Toyota Motor Corporation'], ['6758.T', 'Sony Group Corporation'], ['7974.T', 'Nintendo Co., Ltd.'], ['8306.T', 'Mitsubishi UFJ Financial Group, Inc.'],
   ['9984.T', 'SoftBank Group Corp.'], ['9432.T', 'NTT, Inc.'], ['6861.T', 'Keyence Corporation'], ['8035.T', 'Tokyo Electron Limited'], ['6501.T', 'Hitachi, Ltd.'],

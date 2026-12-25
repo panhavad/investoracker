@@ -2,9 +2,10 @@ import { createProgress } from '../../shared/progress.js';
 import { addDays, dateIn } from '../http.js';
 import { splitFactor } from '../engine.js';
 import { binance, cambodia, createFx, createHttpClient, usCatalog, yahoo } from './providers.js';
+import { CODES_URL, FUND, FUND_UNITS, fundCodes, japaneseFunds, mufg, OFFERED_URL, offeredFunds } from './funds.js';
 import { LISTING_URL, listings } from './japan.js';
 import { currentPrices, marketCap, toRiel } from './marketcap.js';
-import { COINS, CSX, FIDELITY_FUNDS, POPULAR_HK, POPULAR_JP, POPULAR_US } from './seeds.js';
+import { COINS, CSX, FIDELITY_FUNDS, MOOMOO_FUNDS, POPULAR_HK, POPULAR_JP, POPULAR_US } from './seeds.js';
 
 const DAY = 86_400_000;
 const LIST_EVERY = 10 * 60_000;
@@ -15,7 +16,7 @@ export const seriesOf = (instrument) => `${instrument.provider}:${instrument.pro
 
 export function createMarket({ db, settings, config, fetchImpl, log = console }) {
   const request = createHttpClient(fetchImpl);
-  const providers = { yahoo: yahoo(request), binance: binance(request) };
+  const providers = { yahoo: yahoo(request), binance: binance(request), mufg: mufg(request) };
   const csx = cambodia(request);
   const site = marketCap(request, { pause: config.pagePause });
   const fx = createFx({ db, request, timezone: config.timezone, log });
@@ -23,11 +24,11 @@ export function createMarket({ db, settings, config, fetchImpl, log = console })
 
   const upsertInstrument = (row) =>
     db.run(
-      `INSERT INTO instruments (platform, symbol, name, type, exchange, currency, provider, provider_symbol, rank)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO instruments (platform, symbol, name, type, exchange, currency, provider, provider_symbol, rank, price_units, hint)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(platform, symbol) DO UPDATE SET name = excluded.name, type = excluded.type, exchange = excluded.exchange,
-         rank = MIN(rank, excluded.rank), active = 1`,
-      row.platform, row.symbol, row.name, row.type || 'Stock', row.exchange || '', row.currency, row.provider, row.providerSymbol, row.rank ?? 1_000_000,
+         rank = MIN(rank, excluded.rank), hint = excluded.hint, active = 1`,
+      row.platform, row.symbol, row.name, row.type || 'Stock', row.exchange || '', row.currency, row.provider, row.providerSymbol, row.rank ?? 1_000_000, row.priceUnits ?? 1, row.hint ?? '',
     );
 
   function seedCatalog() {
@@ -44,13 +45,15 @@ export function createMarket({ db, settings, config, fetchImpl, log = console })
         upsertInstrument({ platform: 'moomoo', symbol, name, type, exchange: 'HKEX', currency: 'HKD', provider: 'yahoo', providerSymbol: symbol, rank: 50 + index }));
       POPULAR_JP.forEach(([symbol, name, type], index) =>
         upsertInstrument({ platform: 'moomoo', symbol, name, type, exchange: 'Tokyo', currency: 'JPY', provider: 'yahoo', providerSymbol: symbol, rank: 30 + index }));
+      MOOMOO_FUNDS.forEach(([symbol, name, currency = 'USD', exchange = 'US'], index) =>
+        upsertInstrument({ platform: 'moomoo', symbol, name, type: FUND, exchange, currency, provider: 'yahoo', providerSymbol: symbol, rank: 80 + index }));
       FIDELITY_FUNDS.forEach(([symbol, name], index) =>
         upsertInstrument({ platform: 'fidelity', symbol, name, type: 'Mutual fund', exchange: 'Mutual fund', currency: 'USD', provider: 'yahoo', providerSymbol: symbol, rank: 50 + index }));
     });
   }
 
   async function refreshCatalog({ force = false, onProgress = () => {} } = {}) {
-    const reports = createProgress([{ label: 'Reading the US stock and ETF list', weight: 2 }, { label: 'Reading the Tokyo stock list' }, { label: 'Reading the Binance coin list' }], onProgress);
+    const reports = createProgress([{ label: 'Reading the US stock and ETF list', weight: 2 }, { label: 'Reading the Tokyo stock list' }, { label: 'Reading the Moomoo Japan fund list' }, { label: 'Reading the Binance coin list' }], onProgress);
     const jobs = {
       us: async () => {
         const rows = await usCatalog(request);
@@ -67,6 +70,23 @@ export function createMarket({ db, settings, config, fetchImpl, log = console })
         db.tx(() => {
           for (const row of rows) {
             if (!popular.has(row.symbol)) upsertInstrument({ ...row, platform: 'moomoo', exchange: 'Tokyo', currency: 'JPY', provider: 'yahoo', providerSymbol: row.symbol, rank: 1_000_000 });
+          }
+        });
+      },
+      funds: async () => {
+        const [offered, codes, priced] = [
+          offeredFunds(await request(OFFERED_URL, { json: false, timeout: 60_000 })),
+          fundCodes(await request(CODES_URL, { json: 'bytes', timeout: 60_000 })),
+          await providers.mufg.catalog(),
+        ];
+        if (offered.length < 100 || codes.length < 500 || priced.length < 100) throw new Error('A Japanese fund list is incomplete');
+        db.tx(() => {
+          const listed = new Map(db.all("SELECT name, symbol FROM instruments WHERE platform = 'moomoo' AND type = ? AND currency = 'JPY'", FUND).map((row) => [row.name, row.symbol]));
+          db.run("UPDATE instruments SET active = 0 WHERE platform = 'moomoo' AND type = ? AND currency = 'JPY'", FUND);
+          for (const { coded, ...row } of japaneseFunds({ offered, codes, priced })) {
+            // A fund that already has an official code keeps it when a list drops the fund.
+            const symbol = coded ? row.symbol : listed.get(row.name) || row.symbol;
+            upsertInstrument({ ...row, symbol, platform: 'moomoo', type: FUND, exchange: 'Japan', currency: 'JPY', providerSymbol: symbol, priceUnits: FUND_UNITS });
           }
         });
       },
@@ -130,12 +150,30 @@ export function createMarket({ db, settings, config, fetchImpl, log = console })
     return inFlight.get(key);
   }
 
+  const storedDates = (series, from) => new Set(db.all('SELECT date FROM prices WHERE series = ? AND date >= ?', series, from).map((row) => row.date));
+
+  // Completes the days a fund skipped at first, some with every refresh, until all days since the purchase are stored.
+  async function fillFund(instrument) {
+    const series = seriesOf(instrument);
+    const from = db.get('SELECT from_date FROM series_meta WHERE series = ?', series)?.from_date;
+    const name = `fund_filled_${instrument.provider_symbol}`;
+    const before = settings.get(name, dateIn(config.timezone));
+    if (!from || before <= from) return;
+    try {
+      const { points, reached } = await providers.mufg.fill(instrument.provider_symbol, from, before, storedDates(series, from));
+      savePrices(series, { points });
+      settings.set(name, reached);
+    } catch (error) {
+      log.warn(`Prices ${series}: ${error.message}`);
+    }
+  }
+
   async function sync(instrument, from) {
     const series = seriesOf(instrument);
     return once(`${series}|${from}`, async () => {
       const provider = providers[instrument.provider];
       const covered = db.get('SELECT from_date FROM series_meta WHERE series = ?', series)?.from_date;
-      const history = await provider.daily(instrument.provider_symbol, from);
+      const history = await provider.daily(instrument.provider_symbol, from, instrument.provider === 'mufg' ? storedDates(series, from) : undefined);
       // A new split rescales the provider's whole history, so previously stored closes must be fetched again.
       if (savePrices(series, history) && covered && covered < from) {
         savePrices(series, await provider.daily(instrument.provider_symbol, covered));
@@ -146,6 +184,7 @@ export function createMarket({ db, settings, config, fetchImpl, log = console })
 
   // Makes sure closes from `date` onwards are stored. Failures are recorded and retried by the next refresh.
   async function ensureHistory(instrument, date) {
+    if (instrument.provider === 'manual') return undefined;
     if (instrument.provider === 'csx') return ensureCsxHistory(instrument);
     const series = seriesOf(instrument);
     const from = addDays(date, -10);
@@ -184,14 +223,16 @@ export function createMarket({ db, settings, config, fetchImpl, log = console })
     });
   }
 
-  // Whether daily closes from this day on are stored. The CSX has no complete daily history to wait for.
+  // Whether daily closes from this day on are stored. The CSX has no complete daily history to wait for, and funds without
+  // an open source only have what their holder adds.
   function hasHistory(instrument, date) {
-    if (instrument.provider === 'csx') return true;
+    if (['csx', 'manual'].includes(instrument.provider)) return true;
     const from = db.get('SELECT from_date FROM series_meta WHERE series = ?', seriesOf(instrument))?.from_date;
     return Boolean(from && from <= addDays(date, -10));
   }
 
   async function refreshInstrument(instrument, firstTradeDate) {
+    if (instrument.provider === 'manual') return undefined;
     if (instrument.provider === 'csx') return ensureCsxHistory(instrument);
     const series = seriesOf(instrument);
     await ensureHistory(instrument, firstTradeDate);
@@ -199,6 +240,7 @@ export function createMarket({ db, settings, config, fetchImpl, log = console })
     if (!last) return;
     try {
       await sync(instrument, addDays(last, -5));
+      if (instrument.provider === 'mufg') await fillFund(instrument);
     } catch (error) {
       saveMeta(series, null, error.message);
       log.warn(`Prices ${series}: ${error.message}`);
@@ -277,6 +319,21 @@ export function createMarket({ db, settings, config, fetchImpl, log = console })
 
   const splitsOf = (instrument) => db.all('SELECT date, ratio FROM splits WHERE series = ? ORDER BY date', seriesOf(instrument));
 
+  // Older fund prices may still be weekly, so the value of the asked day, or the last one before it, is fetched by itself.
+  async function collectFundDay(instrument, date) {
+    const series = seriesOf(instrument);
+    try {
+      for (let day = date; day >= addDays(date, -10); day = addDays(day, -1)) {
+        if (db.get('SELECT 1 FROM prices WHERE series = ? AND date = ?', series, day)) return;
+        if (new Date(`${day}T00:00:00Z`).getUTCDay() % 6 === 0) continue;
+        const point = await providers.mufg.on(instrument.provider_symbol, day);
+        if (point) return void savePrices(series, { points: [point] });
+      }
+    } catch (error) {
+      log.warn(`Prices ${series}: ${error.message}`);
+    }
+  }
+
   // Price per share as it was quoted on that day (splits undone), or null when no source knows it.
   async function priceOn(instrument, { date, at, userId }) {
     const today = dateIn(config.timezone);
@@ -290,6 +347,7 @@ export function createMarket({ db, settings, config, fetchImpl, log = console })
     }
     if (date >= today) await refreshInstrument(instrument, date);
     else await ensureHistory(instrument, date);
+    if (instrument.provider === 'mufg') await collectFundDay(instrument, date < today ? date : today);
     const known = priceSeries(instrument, userId).filter((row) => row.date <= date && row.date >= addDays(date, -10)).pop();
     if (!known) return null;
     return { price: known.close * splitFactor(splitsOf(instrument), date), asOf: known.date, source: known.source };

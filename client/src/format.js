@@ -31,6 +31,10 @@ export function price(value, currency) {
   return money(value, currency);
 }
 
+// Japanese funds are quoted per 10,000 units, while the server counts per unit.
+export const unitPrice = (value, row, currency = row.currency) => price(value === null || value === undefined ? value : Number((value * (row.priceUnits || 1)).toFixed(6)), currency);
+export const perUnits = (row) => (row.priceUnits > 1 ? `per ${quantity(row.priceUnits)} units` : '');
+
 export const quantity = (value) => formatter('quantity', { maximumFractionDigits: 8 }).format(value ?? 0);
 export const percent = (value) =>
   Number.isFinite(value) ? formatter('percent', { style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1, signDisplay: 'exceptZero' }).format(value) : '-';

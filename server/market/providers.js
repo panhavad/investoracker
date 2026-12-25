@@ -25,6 +25,8 @@ export const YAHOO_EXCHANGES = {
   NYQ: ['NYSE', 'USD'], ASE: ['NYSE American', 'USD'], PCX: ['NYSE Arca', 'USD'], BTS: ['Cboe', 'USD'],
   HKG: ['HKEX', 'HKD'], SES: ['SGX', 'SGD'], ASX: ['ASX', 'AUD'], JPX: ['Tokyo', 'JPY'], KLS: ['Bursa Malaysia', 'MYR'], TOR: ['TSX', 'CAD'],
 };
+// Where Yahoo lists the funds Moomoo offers outside Japan. Their currency is not that of the place, so it is asked for.
+const FUND_PLACES = { NAS: 'US', PNK: 'Offshore', HKG: 'Hong Kong', SES: 'Singapore' };
 const US_ONLY = ['NMS', 'NGM', 'NCM', 'NAS', 'NYQ', 'ASE', 'PCX', 'BTS'];
 
 export function yahoo(request) {
@@ -69,7 +71,15 @@ export function yahoo(request) {
         { timeout: 8000 },
       );
       const types = { EQUITY: 'Stock', ETF: 'ETF', ...(platform === 'fidelity' ? { MUTUALFUND: 'Mutual fund' } : {}) };
-      return (body.quotes || [])
+      const funds = [];
+      if (platform === 'moomoo') {
+        const found = (body.quotes || []).filter((item) => item.symbol && item.quoteType === 'MUTUALFUND' && FUND_PLACES[item.exchange]).slice(0, 10);
+        await pool(found, 4, async (item) => {
+          const currency = item.exchange === 'NAS' ? 'USD' : (await chart(item.symbol, 'range=5d').catch(() => null))?.meta.currency;
+          if (/^[A-Z]{3}$/.test(currency || '')) funds.push({ symbol: item.symbol, name: item.longname || item.shortname || item.symbol, type: 'Mutual fund', exchange: FUND_PLACES[item.exchange], currency });
+        });
+      }
+      const listed = (body.quotes || [])
         .filter((item) => item.symbol && types[item.quoteType] && YAHOO_EXCHANGES[item.exchange])
         .filter((item) => platform !== 'fidelity' || US_ONLY.includes(item.exchange))
         .map((item) => ({
@@ -79,6 +89,7 @@ export function yahoo(request) {
           exchange: YAHOO_EXCHANGES[item.exchange][0],
           currency: YAHOO_EXCHANGES[item.exchange][1],
         }));
+      return [...listed, ...funds];
     },
   };
 }

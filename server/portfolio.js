@@ -219,6 +219,8 @@ export function createPortfolio({ db, market, config, log = console }) {
       if (money === null) money = quantity * quote.price;
       else {
         quantity = money / quote.price;
+        // Japanese funds are sold in whole units.
+        if (instrument.price_units > 1) quantity = Math.max(1, Math.round(quantity));
         if (type === 'WITHDRAW') {
           // Money is rounded to cents, so a full withdrawal by amount can miss the exact holding by a fraction.
           const held = quantityAt(tradesOf(userId, instrument.id).filter((t) => t.id !== existing?.id), market.splitsOf(instrument), new Date(timing.at).toISOString(), timing.date);
@@ -356,6 +358,7 @@ export function createPortfolio({ db, market, config, log = console }) {
     symbol: row.symbol,
     name: row.name,
     currency: row.currency,
+    priceUnits: row.price_units,
     type: row.type,
     date: row.trade_date,
     time: row.trade_time,
@@ -374,7 +377,8 @@ export function createPortfolio({ db, market, config, log = console }) {
 
   const latestPoints = (userId) =>
     db.all(
-      `SELECT i.*, p.*, q.as_of, q.updated_at,
+      `SELECT i.*, p.*, q.updated_at,
+         COALESCE(q.as_of, (SELECT MAX(date) FROM user_prices u WHERE u.user_id = p.user_id AND u.instrument_id = p.instrument_id)) AS as_of,
          (SELECT MIN(trade_date) FROM transactions t WHERE t.user_id = p.user_id AND t.instrument_id = p.instrument_id) AS first_date,
          (SELECT pnl_usd FROM pnl_points y WHERE y.user_id = p.user_id AND y.instrument_id = p.instrument_id AND y.date < p.date ORDER BY y.date DESC LIMIT 1) AS previous_pnl_usd
        FROM pnl_points p
@@ -397,6 +401,7 @@ export function createPortfolio({ db, market, config, log = console }) {
       currency: row.currency,
       quantity: row.quantity,
       price: row.price,
+      priceUnits: row.price_units,
       priceSource: row.price_source,
       priceAsOf: row.as_of,
       averageCost: row.quantity > 0 ? row.cost / row.quantity : 0,
@@ -521,12 +526,16 @@ export function createPortfolio({ db, market, config, log = console }) {
     const markets = PLATFORMS[platform].markets || {};
     const currency = req.query.market ? markets[oneOf(req.query.market, 'Market', Object.keys(markets))] : null;
     if (query && !offset) await market.searchLive(platform, query);
+    const fundsOnly = req.query.type ? oneOf(req.query.type, 'Type', ['fund']) : null;
     const like = query.replace(/[\\%_]/g, '\\$&');
+    // Every word has to appear, in any order. Full-width letters, as typed with a Japanese keyboard, count as normal ones.
+    const words = JSON.stringify(like.normalize('NFKC').split(/\s+/).filter(Boolean).slice(0, 8));
     const rows = db.all(
-      `SELECT id, platform, symbol, name, type, exchange, currency FROM instruments
-       WHERE platform = ? AND active = 1 AND (? IS NULL OR currency = ?) AND (symbol LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\')
+      `SELECT id, platform, symbol, name, type, exchange, currency, price_units AS priceUnits, hint FROM instruments
+       WHERE platform = ? AND active = 1 AND (? IS NULL OR currency = ?) AND (? IS NULL OR type = 'Mutual fund')
+         AND NOT EXISTS (SELECT 1 FROM json_each(?) WHERE symbol || ' ' || instruments.name || ' ' || hint NOT LIKE '%' || value || '%' ESCAPE '\\')
        ORDER BY CASE WHEN symbol = ? COLLATE NOCASE THEN 0 WHEN symbol LIKE ? ESCAPE '\\' THEN 1 ELSE 2 END, rank, symbol LIMIT 41 OFFSET ?`,
-      platform, currency, currency, `%${like}%`, `%${like}%`, query, `${like}%`, offset,
+      platform, currency, currency, fundsOnly, words, query, `${like}%`, offset,
     );
     res.json({ items: rows.slice(0, 40), more: rows.length > 40 });
   });
@@ -539,7 +548,7 @@ export function createPortfolio({ db, market, config, log = console }) {
     };
     const symbols = list(req.body.symbols, /^[A-Z0-9.]{1,12}$/, 60);
     const words = list(req.body.words, /^[\p{L}\d]{4,30}$/u, 30);
-    const columns = 'id, platform, symbol, name, type, exchange, currency, rank';
+    const columns = 'id, platform, symbol, name, type, exchange, currency, price_units AS priceUnits, hint, rank';
     const found = new Map();
     for (const symbol of symbols) for (const row of db.all(`SELECT ${columns} FROM instruments WHERE symbol = ? AND active = 1`, symbol)) found.set(row.id, row);
     for (const word of words) for (const row of db.all(`SELECT ${columns} FROM instruments WHERE name LIKE ? AND active = 1 ORDER BY rank LIMIT 12`, `${word}%`)) found.set(row.id, row);
@@ -558,10 +567,10 @@ export function createPortfolio({ db, market, config, log = console }) {
     const quote = db.get('SELECT price, as_of FROM quotes WHERE series = ?', seriesOf(instrument));
     res.json({
       id: instrument.id, platform: instrument.platform, symbol: instrument.symbol, name: instrument.name, type: instrument.type,
-      exchange: instrument.exchange, currency: instrument.currency, price: quote?.price ?? null, priceAsOf: quote?.as_of ?? null,
+      exchange: instrument.exchange, currency: instrument.currency, priceUnits: instrument.price_units, hint: instrument.hint, ownPrices: instrument.provider === 'manual', price: quote?.price ?? null, priceAsOf: quote?.as_of ?? null,
       firstMarketDate: db.get('SELECT MIN(date) AS date FROM prices WHERE series = ?', seriesOf(instrument))?.date ?? null,
       dailySince: dailySince(instrument),
-      source: PLATFORMS[instrument.platform].source,
+      source: instrument.provider === 'mufg' ? 'Mitsubishi UFJ Asset Management' : PLATFORMS[instrument.platform].source,
     });
   });
 
@@ -624,7 +633,7 @@ export function createPortfolio({ db, market, config, log = console }) {
   router.get('/transactions', (req, res) => {
     const only = req.query.instrumentId ? integer(req.query.instrumentId, 'Instrument') : null;
     const rows = db.all(
-      `SELECT t.*, i.platform, i.symbol, i.name, i.currency FROM transactions t JOIN instruments i ON i.id = t.instrument_id
+      `SELECT t.*, i.platform, i.symbol, i.name, i.currency, i.price_units FROM transactions t JOIN instruments i ON i.id = t.instrument_id
        WHERE t.user_id = ? AND (? IS NULL OR t.instrument_id = ?) ORDER BY t.traded_at DESC, t.id DESC`,
       req.user.id, only, only,
     );
