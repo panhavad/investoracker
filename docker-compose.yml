@@ -1,0 +1,29 @@
+services:
+  investoracker:
+    build: .
+    image: investoracker:local
+    pull_policy: build
+    container_name: investoracker
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Asia/Phnom_Penh}
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      APP_SECRET: ${APP_SECRET:-}
+      SETUP_CODE: ${SETUP_CODE:-}
+      PRICE_REFRESH_MINUTES: ${PRICE_REFRESH_MINUTES:-5}
+      TRUST_PROXY: ${TRUST_PROXY:-1}
+    volumes:
+      - investoracker_data:/data
+    networks:
+      - tunnel_net
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  investoracker_data:
+
+networks:
+  tunnel_net:
+    external: true

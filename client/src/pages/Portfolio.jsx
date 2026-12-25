@@ -1,0 +1,329 @@
+import { useRef, useState } from 'react';
+import { Link, Navigate, useOutletContext, useParams } from 'react-router-dom';
+import {
+  ArrowDownToLine, ArrowUpRight, Award, Banknote, CalendarDays, CalendarPlus, ChevronRight, CircleDollarSign, FileUp, HandCoins, History, LineChart, Plus,
+  RefreshCw, Table2, Tag, Trash2, TrendingDown, TrendingUp, Wallet,
+} from 'lucide-react';
+import { api, post, remove } from '../api.js';
+import { parsePrices } from '../prices.js';
+import { useApp, useLoad } from '../state.jsx';
+import { ago, day, localDate, money, percent, plural, price, quantity, returnOf, share, tone } from '../format.js';
+import { Donut, PnlChart } from '../components/Chart.jsx';
+import { HoldingsTable, TradeIcon, TradesTable } from '../components/Tables.jsx';
+import { Button, Empty, Field, FormError, LoadError, Modal, PLATFORM, Segments, Tile, useAction } from '../components/ui.jsx';
+
+function Stat({ icon, tint, value, label, note, className = '' }) {
+  return (
+    <div className="card stat">
+      <Tile icon={icon} tint={tint} />
+      <div><span>{label}</span><small>{note}</small></div>
+      <b className={className}>{value}</b>
+    </div>
+  );
+}
+
+function Stats({ totals, rows }) {
+  const { usd } = useApp();
+  const active = rows.filter((row) => row.quantity > 0);
+  const best = [...rows].filter((row) => row.investedUsd > 0).sort((a, b) => returnOf(b) - returnOf(a))[0];
+  return (
+    <div className="stats">
+      <Stat icon={Wallet} tint="blue" value={usd(totals.valueUsd)} label="Value now" note={plural(active.length, 'holding')} />
+      <Stat icon={Banknote} tint="purple" value={usd(totals.investedUsd)} label="Money put in" note="All purchases" />
+      <Stat icon={HandCoins} tint="amber" value={usd(totals.withdrawnUsd)} label="Money withdrawn" note="All withdrawals" />
+      <Stat icon={totals.pnlUsd < 0 ? TrendingDown : TrendingUp} tint={totals.pnlUsd < 0 ? 'red' : 'green'} value={usd(totals.pnlUsd, { sign: true })} className={tone(totals.pnlUsd)} label="Profit and loss" note={percent(returnOf(totals))} />
+      <Stat icon={CalendarDays} tint="sky" value={usd(totals.dayChangeUsd, { sign: true })} className={tone(totals.dayChangeUsd)} label="Change today" note={day(localDate())} />
+      <Stat icon={Award} tint="green" value={best ? best.symbol : '-'} label="Best return" note={best ? percent(returnOf(best)) : 'No holdings yet'} />
+    </div>
+  );
+}
+
+const greeting = () => {
+  const hour = new Date().getHours();
+  return hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+};
+
+function RefreshButton({ asTile }) {
+  const { changed, toast } = useApp();
+  const { busy, run } = useAction();
+  const go = () => run(async () => {
+    try {
+      await post('/portfolio/refresh');
+      changed();
+      toast('Prices are up to date');
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  });
+  if (asTile) return <button className="quick sky" disabled={busy} onClick={go}><RefreshCw size={19} className={busy ? 'spin' : ''} />{busy ? 'Collecting' : 'Refresh prices'}</button>;
+  return <Button icon={RefreshCw} busy={busy} onClick={go}>Refresh prices</Button>;
+}
+
+function Returns({ rows }) {
+  const list = [...rows].filter((row) => row.investedUsd > 0).sort((a, b) => returnOf(b) - returnOf(a)).slice(0, 7);
+  const largest = Math.max(0.0001, ...list.map((row) => Math.abs(returnOf(row))));
+  return (
+    <section className="card">
+      <header className="card-head"><div><h2>Return by holding</h2><p>Profit against the money put in</p></div></header>
+      {list.length ? (
+        <ul className="bars">
+          {list.map((row) => (
+            <li key={row.instrumentId}>
+              <Link to={`/app/holding/${row.instrumentId}`}>{row.symbol}</Link>
+              <span className="bar"><i className={returnOf(row) < 0 ? 'bad' : ''} style={{ width: `${Math.max(3, (Math.abs(returnOf(row)) / largest) * 100)}%` }} /></span>
+              <b className={tone(row.pnlUsd)}>{percent(returnOf(row))}</b>
+            </li>
+          ))}
+        </ul>
+      ) : <p className="quiet">Returns appear after your first purchase.</p>}
+    </section>
+  );
+}
+
+export function Overview() {
+  const { user, usd, dataVersion } = useApp();
+  const { portfolio, holdings, openTrade } = useOutletContext();
+  const recent = useLoad(() => api('/transactions'), [dataVersion]);
+  if (portfolio.error && !portfolio.data) return <LoadError error={portfolio.error} retry={portfolio.reload} />;
+  if (!portfolio.data) return <p className="quiet" aria-busy="true">Loading your portfolio</p>;
+  const { totals, platforms, updatedAt, refreshMinutes } = portfolio.data;
+  const slices = platforms.filter((item) => item.valueUsd > 0).map((item) => ({ name: PLATFORM[item.id].short, value: item.valueUsd, color: PLATFORM[item.id].color }));
+
+  return (
+    <>
+      <div className="page-head">
+        <div>
+          <h2>{greeting()}, {user.name.split(' ')[0]}</h2>
+          <p>{new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}{updatedAt && `. Prices collected ${ago(updatedAt)}, then every ${refreshMinutes} min.`}</p>
+        </div>
+      </div>
+      <Stats totals={totals} rows={holdings} />
+      <div className="columns">
+        <div className="stack">
+          <PnlChart />
+          <Returns rows={holdings} />
+        </div>
+        <div className="stack">
+          <section className="card">
+            <header className="card-head"><h2>Quick actions</h2></header>
+            <div className="quick-grid">
+              <button className="quick blue" data-tour="buy" onClick={() => openTrade('BUY')}><Plus size={19} />Add purchase</button>
+              <button className="quick amber" data-tour="withdraw" onClick={() => openTrade('WITHDRAW')}><ArrowDownToLine size={19} />Withdraw money</button>
+              <RefreshButton asTile />
+              <Link className="quick purple" to="/app/transactions"><History size={19} />All transactions</Link>
+            </div>
+          </section>
+          <section className="card">
+            <header className="card-head"><div><h2>Where your money is</h2><p>Share of value by platform</p></div></header>
+            <div className="allocation">
+              <Donut slices={slices} center={usd(totals.valueUsd, { compact: true })} caption="value now" />
+              <ul>
+                {platforms.map((item) => (
+                  <li key={item.id}><i className="dot" style={{ background: PLATFORM[item.id].color }} /><Link to={`/app/platform/${item.id}`}>{PLATFORM[item.id].short}</Link><b>{share(totals.valueUsd ? item.valueUsd / totals.valueUsd : 0)}</b></li>
+                ))}
+              </ul>
+            </div>
+          </section>
+          <section className="card">
+            <header className="card-head"><h2>Recent activity</h2><Link className="more" to="/app/transactions">View all<ChevronRight size={15} /></Link></header>
+            {recent.data?.length ? (
+              <ul className="activity">
+                {recent.data.slice(0, 5).map((row) => (
+                  <li key={row.id}><TradeIcon type={row.type} /><div><b>{row.type === 'BUY' ? 'Bought' : 'Withdrew'} {row.symbol}</b><small>{money(row.money, row.currency)}, {PLATFORM[row.platform].short}</small></div><time>{day(row.date)}</time></li>
+                ))}
+              </ul>
+            ) : <p className="quiet">{recent.error ? recent.error.message : 'Purchases and withdrawals show up here.'}</p>}
+          </section>
+        </div>
+      </div>
+    </>
+  );
+}
+
+export function Platform() {
+  const { id } = useParams();
+  const { portfolio, holdings, openTrade } = useOutletContext();
+  const info = useLoad(() => api('/platforms'), []);
+  if (!PLATFORM[id]) return <Navigate to="/app" replace />;
+  const rows = holdings.filter((row) => row.platform === id);
+  const totals = portfolio.data?.platforms.find((item) => item.id === id);
+  const meta = info.data?.find((item) => item.id === id);
+  if (!totals) return portfolio.error ? <LoadError error={portfolio.error} retry={portfolio.reload} /> : <p className="quiet">Loading</p>;
+  return (
+    <>
+      <div className="page-head">
+        <div><h2>{PLATFORM[id].name}</h2>{meta && <p>{meta.instruments.toLocaleString('en-US')} investments to choose from. Prices from {meta.source}.</p>}</div>
+        <div className="actions">
+          <Button icon={ArrowDownToLine} onClick={() => openTrade('WITHDRAW', { platform: id })}>Withdraw money</Button>
+          <Button kind="primary" icon={Plus} onClick={() => openTrade('BUY', { platform: id })}>Add purchase</Button>
+        </div>
+      </div>
+      {rows.length ? (
+        <>
+          <Stats totals={totals} rows={rows} />
+          <PnlChart key={id} scope={`platform:${id}`} />
+          <section className="card flush"><header className="card-head"><h2>Holdings</h2></header><HoldingsTable rows={rows} showPlatform={false} /></section>
+        </>
+      ) : (
+        <section className="card"><Empty icon={PLATFORM[id].icon} title={`Nothing from ${PLATFORM[id].name} yet`} text="Add what you bought there, with the date and the money you put in. The chart is drawn from that day."><Button kind="primary" icon={Plus} onClick={() => openTrade('BUY', { platform: id })}>Add purchase</Button></Empty></section>
+      )}
+    </>
+  );
+}
+
+export function Holdings() {
+  const { portfolio, holdings, openTrade } = useOutletContext();
+  const [view, setView] = useState('open');
+  const rows = holdings.filter((row) => view === 'all' || row.quantity > 0);
+  return (
+    <>
+      <div className="page-head">
+        <div><h2>Holdings</h2><p>Everything you own across the four platforms</p></div>
+        <div className="actions"><RefreshButton /><Button kind="primary" icon={Plus} onClick={() => openTrade('BUY')}>Add purchase</Button></div>
+      </div>
+      <Segments label="Filter" options={[{ value: 'open', label: 'Held now', icon: Wallet }, { value: 'all', label: 'Include fully withdrawn', icon: History }]} value={view} onChange={setView} />
+      {portfolio.error && !portfolio.data ? <LoadError error={portfolio.error} retry={portfolio.reload} /> : (
+        <section className="card flush">
+          {rows.length ? <HoldingsTable rows={rows} /> : portfolio.data && <Empty icon={Wallet} title="No holdings yet" text="Add your first purchase to start tracking it."><Button kind="primary" icon={Plus} onClick={() => openTrade('BUY')}>Add purchase</Button></Empty>}
+        </section>
+      )}
+    </>
+  );
+}
+
+export function Transactions() {
+  const { dataVersion } = useApp();
+  const { openTrade } = useOutletContext();
+  const [platform, setPlatform] = useState('all');
+  const { data, error, reload } = useLoad(() => api('/transactions'), [dataVersion]);
+  const rows = (data || []).filter((row) => platform === 'all' || row.platform === platform);
+  return (
+    <>
+      <div className="page-head">
+        <div><h2>Transactions</h2><p>{data ? `${plural(data.length, 'transaction')} recorded` : 'Purchases and withdrawals'}</p></div>
+        <div className="actions"><Button icon={ArrowDownToLine} onClick={() => openTrade('WITHDRAW')}>Withdraw money</Button><Button kind="primary" icon={Plus} onClick={() => openTrade('BUY')}>Add purchase</Button></div>
+      </div>
+      <Segments label="Platform" options={[{ value: 'all', label: 'All', icon: Table2 }, ...Object.entries(PLATFORM).map(([value, item]) => ({ value, label: item.short, icon: item.icon }))]} value={platform} onChange={setPlatform} />
+      {error && !data ? <LoadError error={error} retry={reload} /> : (
+        <section className="card flush">{rows.length ? <TradesTable rows={rows} /> : data && <Empty icon={History} title="No transactions here" text="Purchases and withdrawals you record are listed in this table." />}</section>
+      )}
+    </>
+  );
+}
+
+function PriceModal({ instrument, onClose }) {
+  const { toast, changed } = useApp();
+  const { busy, error, run } = useAction();
+  const file = useRef(null);
+  const [mode, setMode] = useState('one');
+  const [date, setDate] = useState('');
+  const [close, setClose] = useState('');
+  const [content, setContent] = useState('');
+  const submit = (event) => {
+    event.preventDefault();
+    run(async () => {
+      const prices = mode === 'one' ? [{ date, close: Number(close.replace(/,/g, '')) }] : parsePrices(content);
+      const { saved } = await post(`/instruments/${instrument.id}/prices`, { prices });
+      toast(`${plural(saved, 'price')} saved, chart recalculated`);
+      changed();
+      onClose();
+    });
+  };
+  return (
+    <Modal title={`Add past prices for ${instrument.symbol}`} subtitle="They fill the days before automatic collection started, and only affect your own charts" onClose={onClose}>
+      <form onSubmit={submit}>
+        <div className="modal-body">
+          <Segments label="How to add" options={[{ value: 'one', label: 'One day', icon: CalendarPlus }, { value: 'many', label: 'Import CSV', icon: FileUp }]} value={mode} onChange={setMode} />
+          {mode === 'one' ? (
+            <div className="two">
+              <Field label="Date" icon={CalendarDays} type="date" min="1990-01-01" max={localDate()} value={date} onChange={(event) => setDate(event.target.value)} required />
+              <Field label="Closing price" icon={Tag} inputMode="decimal" value={close} onChange={(event) => setClose(event.target.value)} placeholder={`0 ${instrument.currency}`} required />
+            </div>
+          ) : (
+            <>
+              <Field as="textarea" label="Dates and closing prices" icon={Table2} rows={8} value={content} onChange={(event) => setContent(event.target.value)} placeholder={'date,close\n2025-01-15,9800\n2025-01-16,9820'} hint="One day per line. Day-first dates such as 15/01/2025 also work." required />
+              <input ref={file} type="file" accept=".csv,.txt" hidden onChange={async (event) => { const picked = event.target.files[0]; if (picked) setContent(await picked.text()); event.target.value = ''; }} />
+              <Button icon={FileUp} onClick={() => file.current.click()}>Choose a file</Button>
+            </>
+          )}
+          <FormError error={error} />
+        </div>
+        <footer><Button type="submit" kind="primary" icon={Plus} busy={busy}>Save prices</Button></footer>
+      </form>
+    </Modal>
+  );
+}
+
+export function Holding() {
+  const id = Number(useParams().id);
+  const { usd, dataVersion, changed, toast } = useApp();
+  const { holdings, portfolio, openTrade } = useOutletContext();
+  const [adding, setAdding] = useState(false);
+  const info = useLoad(() => api(`/instruments/${id}`), [id, dataVersion]);
+  const trades = useLoad(() => api(`/transactions?instrumentId=${id}`), [id, dataVersion]);
+  const own = useLoad(() => api(`/instruments/${id}/prices`), [id, dataVersion]);
+  if (info.error && !info.data) return <LoadError error={info.error} retry={info.reload} />;
+  if (!info.data || !portfolio.data) return <p className="quiet">Loading</p>;
+  const instrument = info.data;
+  const row = holdings.find((item) => item.instrumentId === id);
+  const gap = row && instrument.platform === 'csx' && (!instrument.firstMarketDate || row.firstDate < instrument.firstMarketDate);
+
+  async function drop(date) {
+    try {
+      await remove(`/instruments/${id}/prices/${date}`);
+      changed();
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  }
+
+  return (
+    <>
+      <div className="page-head">
+        <div className="asset big">
+          <Tile icon={PLATFORM[instrument.platform].icon} tint={PLATFORM[instrument.platform].tint} size={22} />
+          <div><h2>{instrument.symbol}</h2><p>{instrument.name}, <Link to={`/app/platform/${instrument.platform}`}>{PLATFORM[instrument.platform].name}</Link></p></div>
+        </div>
+        <div className="actions">
+          {row?.quantity > 0 && <Button icon={ArrowDownToLine} onClick={() => openTrade('WITHDRAW', { instrument })}>Withdraw money</Button>}
+          <Button kind="primary" icon={Plus} onClick={() => openTrade('BUY', { instrument })}>Add purchase</Button>
+        </div>
+      </div>
+      {!row ? (
+        <section className="card"><Empty icon={LineChart} title={`No ${instrument.symbol} purchases`} text="Record a purchase to draw its chart." /></section>
+      ) : (
+        <>
+          <div className="stats">
+            <Stat icon={Wallet} tint="blue" value={usd(row.valueUsd)} label="Value now" note={`${quantity(row.quantity)} held`} />
+            <Stat icon={Tag} tint="sky" value={price(row.price, row.currency)} label="Price now" note={row.priceSource === 'trade' ? 'Your own price' : `As of ${day(row.priceAsOf)}`} />
+            <Stat icon={ArrowUpRight} tint="purple" value={row.quantity > 0 ? price(row.averageCost, row.currency) : '-'} label="Average cost" note="Fees included" />
+            <Stat icon={Banknote} tint="purple" value={usd(row.investedUsd)} label="Money put in" note={`Since ${day(row.firstDate)}`} />
+            <Stat icon={HandCoins} tint="amber" value={usd(row.withdrawnUsd)} label="Money withdrawn" note="After fees" />
+            <Stat icon={row.pnlUsd < 0 ? TrendingDown : CircleDollarSign} tint={row.pnlUsd < 0 ? 'red' : 'green'} value={usd(row.pnlUsd, { sign: true })} className={tone(row.pnlUsd)} label="Profit and loss" note={percent(returnOf(row))} />
+          </div>
+          {gap && (
+            <div className="notice">
+              <History size={18} />
+              <p>The CSX does not publish past prices, so {instrument.symbol} is collected {instrument.firstMarketDate ? `from ${day(instrument.firstMarketDate)}` : 'from the next update'}. Before that the chart uses the price you paid. Add past prices to fill it in.</p>
+              <Button icon={CalendarPlus} onClick={() => setAdding(true)}>Add past prices</Button>
+            </div>
+          )}
+          <PnlChart key={id} scope={`instrument:${id}`} trades={trades.data || []} />
+          <section className="card flush"><header className="card-head"><h2>Transactions</h2></header>{trades.data && <TradesTable rows={trades.data} showAsset={false} />}</section>
+          {(own.data?.length > 0 || (instrument.platform === 'csx' && !gap)) && (
+            <section className="card">
+              <header className="card-head"><div><h2>Prices you added</h2><p>Used only on days without a collected price</p></div><Button icon={CalendarPlus} onClick={() => setAdding(true)}>Add past prices</Button></header>
+              <ul className="chips">
+                {own.data?.slice(0, 60).map((item) => (
+                  <li key={item.date}>{day(item.date)}<b>{price(item.close, instrument.currency)}</b><button className="icon-button small" aria-label={`Remove price of ${day(item.date)}`} onClick={() => drop(item.date)}><Trash2 size={14} /></button></li>
+                ))}
+              </ul>
+              {own.data?.length > 60 && <p className="quiet">and {own.data.length - 60} older prices</p>}
+            </section>
+          )}
+        </>
+      )}
+      {adding && <PriceModal instrument={instrument} onClose={() => setAdding(false)} />}
+    </>
+  );
+}

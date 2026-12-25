@@ -1,0 +1,226 @@
+import { addDays, dateIn } from '../http.js';
+import { splitFactor } from '../engine.js';
+import { binance, cambodia, createFx, createHttpClient, usCatalog, yahoo } from './providers.js';
+import { COINS, CSX, FIDELITY_FUNDS, POPULAR_HK, POPULAR_US } from './seeds.js';
+
+const DAY = 86_400_000;
+
+export const seriesOf = (instrument) => `${instrument.provider}:${instrument.provider_symbol}`;
+
+export function createMarket({ db, settings, config, fetchImpl, log = console }) {
+  const request = createHttpClient(fetchImpl);
+  const providers = { yahoo: yahoo(request), binance: binance(request) };
+  const csx = cambodia(request);
+  const fx = createFx({ db, request, timezone: config.timezone, log });
+  const now = () => new Date().toISOString();
+
+  const upsertInstrument = (row) =>
+    db.run(
+      `INSERT INTO instruments (platform, symbol, name, type, exchange, currency, provider, provider_symbol, rank)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(platform, symbol) DO UPDATE SET name = excluded.name, type = excluded.type, exchange = excluded.exchange,
+         rank = MIN(rank, excluded.rank), active = 1`,
+      row.platform, row.symbol, row.name, row.type || 'Stock', row.exchange || '', row.currency, row.provider, row.providerSymbol, row.rank ?? 1_000_000,
+    );
+
+  function seedCatalog() {
+    db.tx(() => {
+      Object.entries(CSX).forEach(([symbol, name], index) =>
+        upsertInstrument({ platform: 'csx', symbol, name, exchange: 'CSX', currency: 'KHR', provider: 'csx', providerSymbol: symbol, rank: index + 1 }));
+      Object.entries(COINS).forEach(([symbol, name], index) =>
+        upsertInstrument({ platform: 'binance', symbol, name, type: 'Crypto', exchange: 'Binance', currency: 'USD', provider: 'binance', providerSymbol: `${symbol}USDT`, rank: index + 1 }));
+      for (const platform of ['moomoo', 'fidelity']) {
+        POPULAR_US.forEach(([symbol, name, exchange, type], index) =>
+          upsertInstrument({ platform, symbol, name, type, exchange, currency: 'USD', provider: 'yahoo', providerSymbol: symbol.replace('.', '-'), rank: (platform === 'fidelity' ? 100 : 0) + index + 1 }));
+      }
+      POPULAR_HK.forEach(([symbol, name, type], index) =>
+        upsertInstrument({ platform: 'moomoo', symbol, name, type, exchange: 'HKEX', currency: 'HKD', provider: 'yahoo', providerSymbol: symbol, rank: 50 + index }));
+      FIDELITY_FUNDS.forEach(([symbol, name], index) =>
+        upsertInstrument({ platform: 'fidelity', symbol, name, type: 'Mutual fund', exchange: 'Mutual fund', currency: 'USD', provider: 'yahoo', providerSymbol: symbol, rank: 50 + index }));
+    });
+  }
+
+  async function refreshCatalog({ force = false } = {}) {
+    const jobs = {
+      us: async () => {
+        const rows = await usCatalog(request);
+        db.tx(() => {
+          for (const row of rows) {
+            for (const platform of ['moomoo', 'fidelity']) upsertInstrument({ ...row, platform, currency: 'USD', provider: 'yahoo' });
+          }
+        });
+      },
+      binance: async () => {
+        const rows = await providers.binance.catalog();
+        db.tx(() => {
+          db.run("UPDATE instruments SET active = 0 WHERE platform = 'binance'");
+          for (const row of rows) {
+            upsertInstrument({ platform: 'binance', symbol: row.symbol, name: COINS[row.symbol] || row.symbol, type: 'Crypto', exchange: 'Binance', currency: 'USD', provider: 'binance', providerSymbol: row.pair, rank: 100 + row.rank });
+          }
+        });
+      },
+    };
+    for (const [name, job] of Object.entries(jobs)) {
+      const key = `catalog_${name}_at`;
+      if (!force && Date.now() - Date.parse(settings.get(key, '1970-01-01')) < DAY) continue;
+      try {
+        await job();
+        settings.set(key, now());
+        settings.remove(`catalog_${name}_error`);
+      } catch (error) {
+        settings.set(`catalog_${name}_error`, error.message);
+        log.warn(`Catalog ${name}: ${error.message}`);
+      }
+    }
+  }
+
+  function savePrices(series, { points, splits = [], quote }) {
+    let newSplit = false;
+    db.tx(() => {
+      for (const { date, close } of points) {
+        db.run('INSERT INTO prices (series, date, close) VALUES (?, ?, ?) ON CONFLICT(series, date) DO UPDATE SET close = excluded.close', series, date, close);
+      }
+      for (const { date, ratio } of splits) {
+        const { changes } = db.run('INSERT INTO splits (series, date, ratio) VALUES (?, ?, ?) ON CONFLICT(series, date) DO NOTHING', series, date, ratio);
+        if (changes) newSplit = true;
+      }
+      if (quote) {
+        db.run(
+          'INSERT INTO quotes (series, price, as_of, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(series) DO UPDATE SET price = excluded.price, as_of = excluded.as_of, updated_at = excluded.updated_at',
+          series, quote.price, quote.asOf, now(),
+        );
+      }
+    });
+    return newSplit;
+  }
+
+  function saveMeta(series, fromDate, error) {
+    db.run(
+      `INSERT INTO series_meta (series, from_date, synced_at, error) VALUES (?, ?, ?, ?)
+       ON CONFLICT(series) DO UPDATE SET from_date = COALESCE(MIN(from_date, excluded.from_date), excluded.from_date, from_date),
+         synced_at = excluded.synced_at, error = excluded.error`,
+      series, fromDate, now(), error,
+    );
+  }
+
+  const inFlight = new Map();
+  function once(key, job) {
+    if (!inFlight.has(key)) inFlight.set(key, job().finally(() => inFlight.delete(key)));
+    return inFlight.get(key);
+  }
+
+  async function sync(instrument, from) {
+    const series = seriesOf(instrument);
+    return once(`${series}|${from}`, async () => {
+      const provider = providers[instrument.provider];
+      const covered = db.get('SELECT from_date FROM series_meta WHERE series = ?', series)?.from_date;
+      const history = await provider.daily(instrument.provider_symbol, from);
+      // A new split rescales the provider's whole history, so previously stored closes must be fetched again.
+      if (savePrices(series, history) && covered && covered < from) {
+        savePrices(series, await provider.daily(instrument.provider_symbol, covered));
+      }
+      saveMeta(series, covered && covered < from ? covered : from, null);
+    });
+  }
+
+  // Makes sure closes from `date` onwards are stored. Failures are recorded and retried by the next refresh.
+  async function ensureHistory(instrument, date) {
+    if (instrument.provider === 'csx') return;
+    const series = seriesOf(instrument);
+    const from = addDays(date, -10);
+    const meta = db.get('SELECT from_date FROM series_meta WHERE series = ?', series);
+    if (meta?.from_date && meta.from_date <= from) return;
+    try {
+      await sync(instrument, from);
+    } catch (error) {
+      saveMeta(series, null, error.message);
+      log.warn(`Prices ${series}: ${error.message}`);
+    }
+  }
+
+  async function refreshInstrument(instrument, firstTradeDate) {
+    if (instrument.provider === 'csx') return;
+    const series = seriesOf(instrument);
+    await ensureHistory(instrument, firstTradeDate);
+    const last = db.get('SELECT MAX(date) AS date FROM prices WHERE series = ?', series)?.date;
+    if (!last) return;
+    try {
+      await sync(instrument, addDays(last, -5));
+    } catch (error) {
+      saveMeta(series, null, error.message);
+      log.warn(`Prices ${series}: ${error.message}`);
+    }
+  }
+
+  async function refreshCsx() {
+    try {
+      const rows = await csx.summary();
+      if (!rows.length) throw new Error('The CSX feed returned no prices');
+      db.tx(() => {
+        for (const row of rows) {
+          upsertInstrument({ platform: 'csx', symbol: row.symbol, name: CSX[row.symbol] || row.symbol, exchange: 'CSX', currency: 'KHR', provider: 'csx', providerSymbol: row.symbol, rank: 100 });
+          savePrices(`csx:${row.symbol}`, { points: [{ date: row.date, close: row.price }], quote: { price: row.price, asOf: row.asOf } });
+        }
+      });
+      settings.set('csx_synced_at', now());
+      settings.remove('csx_error');
+    } catch (error) {
+      settings.set('csx_error', error.message);
+      log.warn(`CSX: ${error.message}`);
+    }
+  }
+
+  const priceSeries = (instrument, userId) => {
+    const merged = new Map();
+    if (userId) {
+      for (const row of db.all('SELECT date, close FROM user_prices WHERE user_id = ? AND instrument_id = ?', userId, instrument.id)) {
+        merged.set(row.date, { ...row, source: 'user' });
+      }
+    }
+    for (const row of db.all('SELECT date, close FROM prices WHERE series = ?', seriesOf(instrument))) merged.set(row.date, { ...row, source: 'market' });
+    return [...merged.values()].sort((a, b) => (a.date < b.date ? -1 : 1));
+  };
+
+  const splitsOf = (instrument) => db.all('SELECT date, ratio FROM splits WHERE series = ? ORDER BY date', seriesOf(instrument));
+
+  // Price per share as it was quoted on that day (splits undone), or null when no source knows it.
+  async function priceOn(instrument, { date, at, userId }) {
+    const today = dateIn(config.timezone);
+    if (instrument.provider === 'binance' && Date.now() - at > 120_000) {
+      try {
+        const exact = await providers.binance.priceAt(instrument.provider_symbol, at);
+        if (exact) return { price: exact.price, asOf: exact.asOf, source: 'market' };
+      } catch (error) {
+        log.warn(`Binance price at time: ${error.message}`);
+      }
+    }
+    if (date >= today) await refreshInstrument(instrument, date);
+    else await ensureHistory(instrument, date);
+    const known = priceSeries(instrument, userId).filter((row) => row.date <= date && row.date >= addDays(date, -10)).pop();
+    if (!known) return null;
+    return { price: known.close * splitFactor(splitsOf(instrument), date), asOf: known.date, source: known.source };
+  }
+
+  const searchCache = new Map();
+  async function searchLive(platform, query) {
+    if (!['moomoo', 'fidelity'].includes(platform) || query.length < 2) return;
+    const key = `${platform}|${query.toLowerCase()}`;
+    if (Date.now() - (searchCache.get(key) || 0) < 600_000) return;
+    try {
+      const rows = await providers.yahoo.search(query, platform);
+      if (searchCache.size > 2000) searchCache.clear();
+      searchCache.set(key, Date.now());
+      db.tx(() => {
+        for (const row of rows) {
+          // US listings come from the official symbol files, which use BRK.B where Yahoo uses BRK-B.
+          if (db.get('SELECT 1 FROM instruments WHERE platform = ? AND provider_symbol = ?', platform, row.symbol)) continue;
+          upsertInstrument({ ...row, platform, provider: 'yahoo', providerSymbol: row.symbol, rank: 500_000 });
+        }
+      });
+    } catch (error) {
+      log.warn(`Symbol search: ${error.message}`);
+    }
+  }
+
+  return { fx, seedCatalog, refreshCatalog, refreshCsx, refreshInstrument, ensureHistory, priceSeries, splitsOf, priceOn, searchLive };
+}
