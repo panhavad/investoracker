@@ -4,7 +4,7 @@ import coreUrl from 'tesseract.js-core/tesseract-core-simd-lstm.wasm.js?url';
 import languageUrl from '@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz?url';
 import { createProgress } from '../../shared/progress.js';
 import { localDate } from './format.js';
-import { found, readTrade } from './photo-text.js';
+import { combine, fillGaps, layout, readTrade, tiltOf } from './photo-text.js';
 
 const MAX_BYTES = 30 * 1024 * 1024;
 const MAX_PIXELS = 12_000_000;
@@ -64,6 +64,20 @@ async function prepare(file) {
   return { canvas, preview: preview.toDataURL('image/jpeg', 0.85) };
 }
 
+function redraw(source, scale, tilt = 0) {
+  const canvas = canvasOf(source.width * scale, source.height * scale);
+  const context = canvas.getContext('2d');
+  context.imageSmoothingQuality = 'high';
+  context.fillStyle = '#fff';
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.translate(canvas.width / 2, canvas.height / 2);
+  context.rotate(-Math.atan(tilt));
+  context.drawImage(source, -canvas.width / 2, -canvas.height / 2, canvas.width, canvas.height);
+  return canvas;
+}
+
+const SMALLER = 0.55;
+
 // Reads a trade from a photo. Everything happens in this browser: the photo is never sent anywhere.
 export async function readPhoto(file, onProgress) {
   if (file.size > MAX_BYTES) throw new Error('This photo is larger than 30 MB. Use a smaller one.');
@@ -74,11 +88,11 @@ export async function readPhoto(file, onProgress) {
       { label: 'Loading the photo reader', weight: 2 },
       { label: 'Starting the photo reader' },
       { label: 'Reading the text in the photo', weight: 5 },
-      { label: 'Checking the text again', weight: 3 },
+      { label: 'Reading it a second time to compare', weight: 3 },
     ],
     onProgress,
   );
-  const { canvas, preview } = await prepare(file);
+  const { canvas: original, preview } = await prepare(file);
   prepared(1);
   await Promise.all([download(coreUrl, engine), download(languageUrl, language)]);
 
@@ -98,21 +112,33 @@ export async function readPhoto(file, onProgress) {
   const worker = await Promise.race([starting, failure]);
   try {
     started(1);
-    const attempt = async (mode) => {
-      await worker.setParameters({ tessedit_pageseg_mode: mode, preserve_interword_spaces: '1' });
-      const { data: result } = await Promise.race([worker.recognize(canvas), failure]);
-      return readTrade(result.text, { today: localDate() });
+    const wordsIn = async (canvas, mode, scale = 1) => {
+      await worker.setParameters({ tessedit_pageseg_mode: mode });
+      const { data } = await Promise.race([worker.recognize(canvas, {}, { text: false, blocks: true }), failure]);
+      return (data.blocks || [])
+        .flatMap((block) => block.paragraphs.flatMap((paragraph) => paragraph.lines.flatMap((line) => line.words)))
+        .filter((word) => word.confidence > 15 && word.text.trim())
+        .map(({ text, bbox }) => ({ text: text.trim(), x0: bbox.x0 / scale, x1: bbox.x1 / scale, y0: bbox.y0 / scale, y1: bbox.y1 / scale }));
     };
-    // Whole rows first, which keeps labels next to their values; scattered layouts are read a second way.
-    let read = await attempt(Tesseract.PSM.SINGLE_BLOCK);
-    first(1);
-    if (found(read) < 5 || read.unsure) {
-      reading = second;
-      const again = await attempt(Tesseract.PSM.SPARSE_TEXT);
-      if (found(again) > found(read) || (found(again) === found(read) && read.unsure && !again.unsure)) read = again;
+
+    // Two readings in different ways and sizes: one looks for text anywhere, the other reads line by line. They miss
+    // different things, so each fills the gaps of the other, and their values are compared.
+    let photo = original;
+    reading = (fraction) => first(fraction * 0.6);
+    let scattered = await wordsIn(photo, Tesseract.PSM.SPARSE_TEXT);
+    const tilt = tiltOf(scattered);
+    if (Math.abs(tilt) > 0.004) {
+      photo = redraw(original, 1, tilt);
+      reading = (fraction) => first(0.6 + fraction * 0.4);
+      scattered = await wordsIn(photo, Tesseract.PSM.SPARSE_TEXT);
     }
+    first(1);
+    reading = second;
+    const inLines = await wordsIn(redraw(photo, SMALLER), Tesseract.PSM.SINGLE_BLOCK, SMALLER);
     second(1);
-    return { read, preview };
+    const texts = [fillGaps(scattered, inLines), fillGaps(inLines, scattered)].map((words) => layout(words));
+    const [one, two] = texts.map((content) => readTrade(content, { today: localDate() }));
+    return { read: combine(one, two), preview, texts };
   } finally {
     worker.terminate();
   }

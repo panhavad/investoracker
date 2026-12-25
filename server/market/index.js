@@ -2,9 +2,14 @@ import { createProgress } from '../../shared/progress.js';
 import { addDays, dateIn } from '../http.js';
 import { splitFactor } from '../engine.js';
 import { binance, cambodia, createFx, createHttpClient, usCatalog, yahoo } from './providers.js';
-import { COINS, CSX, FIDELITY_FUNDS, POPULAR_HK, POPULAR_US } from './seeds.js';
+import { LISTING_URL, listings } from './japan.js';
+import { currentPrices, marketCap, toRiel } from './marketcap.js';
+import { COINS, CSX, FIDELITY_FUNDS, POPULAR_HK, POPULAR_JP, POPULAR_US } from './seeds.js';
 
 const DAY = 86_400_000;
+const LIST_EVERY = 10 * 60_000;
+const LIST_AFTER_REFUSAL = 60 * 60_000;
+const HISTORY_EVERY = 7 * DAY;
 
 export const seriesOf = (instrument) => `${instrument.provider}:${instrument.provider_symbol}`;
 
@@ -12,6 +17,7 @@ export function createMarket({ db, settings, config, fetchImpl, log = console })
   const request = createHttpClient(fetchImpl);
   const providers = { yahoo: yahoo(request), binance: binance(request) };
   const csx = cambodia(request);
+  const site = marketCap(request, { pause: config.pagePause });
   const fx = createFx({ db, request, timezone: config.timezone, log });
   const now = () => new Date().toISOString();
 
@@ -36,19 +42,31 @@ export function createMarket({ db, settings, config, fetchImpl, log = console })
       }
       POPULAR_HK.forEach(([symbol, name, type], index) =>
         upsertInstrument({ platform: 'moomoo', symbol, name, type, exchange: 'HKEX', currency: 'HKD', provider: 'yahoo', providerSymbol: symbol, rank: 50 + index }));
+      POPULAR_JP.forEach(([symbol, name, type], index) =>
+        upsertInstrument({ platform: 'moomoo', symbol, name, type, exchange: 'Tokyo', currency: 'JPY', provider: 'yahoo', providerSymbol: symbol, rank: 30 + index }));
       FIDELITY_FUNDS.forEach(([symbol, name], index) =>
         upsertInstrument({ platform: 'fidelity', symbol, name, type: 'Mutual fund', exchange: 'Mutual fund', currency: 'USD', provider: 'yahoo', providerSymbol: symbol, rank: 50 + index }));
     });
   }
 
   async function refreshCatalog({ force = false, onProgress = () => {} } = {}) {
-    const reports = createProgress([{ label: 'Reading the US stock and ETF list', weight: 2 }, { label: 'Reading the Binance coin list' }], onProgress);
+    const reports = createProgress([{ label: 'Reading the US stock and ETF list', weight: 2 }, { label: 'Reading the Tokyo stock list' }, { label: 'Reading the Binance coin list' }], onProgress);
     const jobs = {
       us: async () => {
         const rows = await usCatalog(request);
         db.tx(() => {
           for (const row of rows) {
             for (const platform of ['moomoo', 'fidelity']) upsertInstrument({ ...row, platform, currency: 'USD', provider: 'yahoo' });
+          }
+        });
+      },
+      japan: async () => {
+        const rows = listings(await request(LISTING_URL, { json: 'bytes', timeout: 60_000 }));
+        if (rows.length < 1000) throw new Error('The JPX listing is incomplete');
+        const popular = new Set(POPULAR_JP.map(([symbol]) => symbol));
+        db.tx(() => {
+          for (const row of rows) {
+            if (!popular.has(row.symbol)) upsertInstrument({ ...row, platform: 'moomoo', exchange: 'Tokyo', currency: 'JPY', provider: 'yahoo', providerSymbol: row.symbol, rank: 1_000_000 });
           }
         });
       },
@@ -128,7 +146,7 @@ export function createMarket({ db, settings, config, fetchImpl, log = console })
 
   // Makes sure closes from `date` onwards are stored. Failures are recorded and retried by the next refresh.
   async function ensureHistory(instrument, date) {
-    if (instrument.provider === 'csx') return;
+    if (instrument.provider === 'csx') return ensureCsxHistory(instrument);
     const series = seriesOf(instrument);
     const from = addDays(date, -10);
     const meta = db.get('SELECT from_date FROM series_meta WHERE series = ?', series);
@@ -141,7 +159,32 @@ export function createMarket({ db, settings, config, fetchImpl, log = console })
     }
   }
 
-  // Whether daily closes from this day on are stored. The CSX has no history to wait for.
+  // Month-end closes of a CSX share. Companies the site does not list only have the official feed.
+  async function ensureCsxHistory(instrument) {
+    const series = seriesOf(instrument);
+    const synced = db.get('SELECT synced_at, from_date FROM series_meta WHERE series = ?', series);
+    if (synced?.from_date && Date.now() - Date.parse(synced.synced_at) < HISTORY_EVERY) return undefined;
+    return once(`${series}|history`, async () => {
+      await readList();
+      const slug = JSON.parse(settings.get('marketcap_pages', '{}'))[instrument.provider_symbol];
+      if (!slug) return;
+      try {
+        const points = toRiel(await site.history(slug), fx.perUsd('KHR'));
+        db.tx(() => {
+          for (const { date, close, rate } of points) {
+            db.run('INSERT INTO prices (series, date, close) VALUES (?, ?, ?) ON CONFLICT(series, date) DO NOTHING', series, date, close);
+            if (rate) db.run("INSERT INTO fx_rates (currency, date, per_usd) VALUES ('KHR_EARLY', ?, ?) ON CONFLICT(currency, date) DO NOTHING", date, rate);
+          }
+          if (points.length) saveMeta(series, points[0].date, null);
+        });
+      } catch (error) {
+        saveMeta(series, null, error.message);
+        log.warn(`Prices ${series}: ${error.message}`);
+      }
+    });
+  }
+
+  // Whether daily closes from this day on are stored. The CSX has no complete daily history to wait for.
   function hasHistory(instrument, date) {
     if (instrument.provider === 'csx') return true;
     const from = db.get('SELECT from_date FROM series_meta WHERE series = ?', seriesOf(instrument))?.from_date;
@@ -149,7 +192,7 @@ export function createMarket({ db, settings, config, fetchImpl, log = console })
   }
 
   async function refreshInstrument(instrument, firstTradeDate) {
-    if (instrument.provider === 'csx') return;
+    if (instrument.provider === 'csx') return ensureCsxHistory(instrument);
     const series = seriesOf(instrument);
     await ensureHistory(instrument, firstTradeDate);
     const last = db.get('SELECT MAX(date) AS date FROM prices WHERE series = ?', series)?.date;
@@ -162,24 +205,65 @@ export function createMarket({ db, settings, config, fetchImpl, log = console })
     }
   }
 
-  async function refreshCsx() {
+  const addCsx = (symbol, name) =>
+    upsertInstrument({ platform: 'csx', symbol, name: CSX[symbol] || name || symbol, exchange: 'CSX', currency: 'KHR', provider: 'csx', providerSymbol: symbol, rank: 100 });
+
+  // The price list of companiesmarketcap.com, kept for a while so refreshing often does not load the site often.
+  let list = { rows: [], next: 0 };
+  function readList() {
+    if (Date.now() < list.next) return Promise.resolve(list.rows);
+    return once('marketcap|list', async () => {
+      try {
+        const rows = await site.list();
+        list = { rows, next: Date.now() + LIST_EVERY };
+        settings.set('marketcap_pages', JSON.stringify(Object.fromEntries(rows.map((row) => [row.symbol, row.slug]))));
+        settings.set('marketcap_synced_at', now());
+        settings.remove('marketcap_error');
+      } catch (error) {
+        list = { rows: [], next: Date.now() + ([403, 429].includes(error.status) ? LIST_AFTER_REFUSAL : LIST_EVERY) };
+        settings.set('marketcap_error', error.message);
+        log.warn(`CompaniesMarketCap: ${error.message}`);
+      }
+      return list.rows;
+    });
+  }
+
+  async function readOfficial() {
     try {
       const rows = await csx.summary();
       if (!rows.length) throw new Error('The CSX feed returned no prices');
-      db.tx(() => {
-        for (const row of rows) {
-          upsertInstrument({ platform: 'csx', symbol: row.symbol, name: CSX[row.symbol] || row.symbol, exchange: 'CSX', currency: 'KHR', provider: 'csx', providerSymbol: row.symbol, rank: 100 });
-          savePrices(`csx:${row.symbol}`, { points: [{ date: row.date, close: row.price }], quote: { price: row.price, asOf: row.asOf } });
-        }
-      });
       settings.set('csx_synced_at', now());
       settings.remove('csx_error');
+      return rows;
     } catch (error) {
       settings.set('csx_error', error.message);
       log.warn(`CSX: ${error.message}`);
+      return [];
     }
   }
 
+  // Today's prices come from companiesmarketcap.com. The official feed adds exact closes, often some days late, and the
+  // companies the site does not list.
+  async function refreshCsx() {
+    const [rows, official] = await Promise.all([readList(), readOfficial()]);
+    const today = dateIn(config.timezone);
+    const weekday = new Date(`${today}T00:00:00Z`).getUTCDay();
+    db.tx(() => {
+      for (const row of official) {
+        addCsx(row.symbol);
+        savePrices(`csx:${row.symbol}`, { points: [{ date: row.date, close: row.price }] });
+        const quoted = db.get('SELECT as_of FROM quotes WHERE series = ?', `csx:${row.symbol}`)?.as_of;
+        if (!quoted || row.asOf > quoted || row.date === today) savePrices(`csx:${row.symbol}`, { points: [], quote: { price: row.price, asOf: row.asOf } });
+      }
+      const exactToday = new Set(official.filter((row) => row.date === today).map((row) => row.symbol));
+      const lastClose = (symbol) => db.get('SELECT close FROM prices WHERE series = ? ORDER BY date DESC LIMIT 1', `csx:${symbol}`)?.close ?? null;
+      const current = weekday === 0 || weekday === 6 ? [] : currentPrices(rows, lastClose, fx.perUsd('KHR'));
+      for (const row of rows) addCsx(row.symbol, row.name);
+      for (const { symbol, close } of current) {
+        if (!exactToday.has(symbol)) savePrices(`csx:${symbol}`, { points: [{ date: today, close }], quote: { price: close, asOf: settings.get('marketcap_synced_at') } });
+      }
+    });
+  }
   const priceSeries = (instrument, userId) => {
     const merged = new Map();
     if (userId) {

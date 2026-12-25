@@ -9,6 +9,9 @@ import { PLATFORMS } from './market/seeds.js';
 
 const PLATFORM_IDS = Object.keys(PLATFORMS);
 const INTRADAY_DAYS = 14;
+// Currencies the whole portfolio can be shown in, and currencies a purchase can be paid in besides that of the investment.
+const VIEW_CURRENCIES = ['USD', 'KHR', 'JPY'];
+const PAY_CURRENCIES = ['JPY'];
 const KEEP_FINISHED_JOBS = 120_000;
 const RANGES = { '1W': 7, '1M': 31, '3M': 92, '6M': 183, '1Y': 366, ALL: null };
 
@@ -26,10 +29,48 @@ export function createPortfolio({ db, market, config, log = console }) {
     db.all('SELECT * FROM instruments WHERE id IN (SELECT DISTINCT instrument_id FROM transactions WHERE user_id = ?)', userId);
 
   /**
+   * Every point of every holding in another currency than the dollar. Money is converted with the rate of the day it
+   * moved and value with the rate of each day, so a change of the exchange rate counts as profit or loss, as it does for
+   * someone who saves in that currency. Kept until the points are calculated again.
+   */
+  const views = new Map();
+  function pointsIn(currency, userId) {
+    if (!views.has(userId)) views.set(userId, new Map());
+    const mine = views.get(userId);
+    if (!mine.has(currency)) {
+      const target = market.fx.lookup(currency);
+      const byInstrument = new Map();
+      for (const instrument of heldInstruments(userId)) {
+        const usdRate = market.fx.lookup(instrument.currency);
+        if (!usdRate) continue;
+        const rate = instrument.currency === currency ? () => 1 : (date) => usdRate(date) / target(date);
+        byInstrument.set(instrument.id, {
+          platform: instrument.platform,
+          points: buildPoints({ trades: tradesOf(userId, instrument.id), prices: market.priceSeries(instrument, userId), splits: market.splitsOf(instrument), usdRate: rate, to: today() }),
+        });
+      }
+      mine.set(currency, byInstrument);
+    }
+    return mine.get(currency);
+  }
+
+  // The currency to answer in: the wanted one, or dollars while its rate is not known yet.
+  async function viewCurrency(req) {
+    const currency = oneOf(req.query.currency ?? 'USD', 'Currency', VIEW_CURRENCIES);
+    if (currency === 'USD') return currency;
+    const first = db.get('SELECT MIN(trade_date) AS date FROM transactions WHERE user_id = ?', req.user.id)?.date;
+    const known = market.fx.perUsd(currency);
+    await market.fx.cover(currency, first || addDays(today(), -7));
+    if (!known) views.delete(req.user.id);
+    return market.fx.lookup(currency) ? currency : 'USD';
+  }
+
+  /**
    * Stores one profit-and-loss point per holding per day. The full history is recalculated every time and only rows
    * that differ are written, so late prices, splits or corrected exchange rates repair older points by themselves.
    */
   function rebuild(userId, { changedId = null } = {}) {
+    views.delete(userId);
     const end = today();
     const stamp = new Date().toISOString();
     db.tx(() => {
@@ -96,7 +137,7 @@ export function createPortfolio({ db, market, config, log = console }) {
     const held = db.all(
       `SELECT i.*, MIN(t.trade_date) AS first_date FROM instruments i JOIN transactions t ON t.instrument_id = i.id GROUP BY i.id`,
     );
-    const firstByCurrency = new Map([['KHR', addDays(today(), -7)]]);
+    const firstByCurrency = new Map([['KHR', addDays(today(), -7)], ['JPY', addDays(today(), -7)]]);
     const bySeries = new Map();
     for (const row of held) {
       const known = firstByCurrency.get(row.currency);
@@ -153,9 +194,22 @@ export function createPortfolio({ db, market, config, log = console }) {
     const given = (value) => value !== undefined && value !== null && value !== '';
     let quantity = given(body.quantity) ? positive(body.quantity, 'Quantity') : null;
     let money = given(body.money) ? positive(body.money, 'Money') : null;
-    const fee = given(body.fee) ? positive(body.fee, 'Fee', { zero: true }) : 0;
+    const feePercent = given(body.feePercent) ? positive(body.feePercent, 'Fee', { zero: true }) : null;
+    if (feePercent > 100) throw badRequest('The fee must be at most 100%');
+    let fee = given(body.fee) ? positive(body.fee, 'Fee', { zero: true }) : 0;
     const note = text(body.note, 'Note', { min: 0, max: 200 });
     if (quantity === null && money === null) throw badRequest('Enter the quantity, the money, or both');
+
+    const paidIn = given(body.paidIn) && body.paidIn !== instrument.currency ? oneOf(body.paidIn, 'Currency', PAY_CURRENCIES) : null;
+    const unit = paidIn ? await unitsPer(paidIn, instrument.currency, timing.date) : 1;
+    let paidMoney = null;
+    let paidFee = null;
+    if (paidIn) {
+      paidMoney = money;
+      paidFee = fee;
+      if (money !== null) money *= unit;
+      fee *= unit;
+    }
 
     if (quantity === null || money === null) {
       const quote = await market.priceOn(instrument, { ...timing, userId });
@@ -172,8 +226,21 @@ export function createPortfolio({ db, market, config, log = console }) {
         }
       }
     }
+    if (feePercent !== null) fee = (money * feePercent) / 100;
     if (type === 'WITHDRAW' && fee > money) throw badRequest('The fee is larger than the money withdrawn');
-    return { instrument, type, ...timing, quantity, money, fee, note };
+    if (paidIn) {
+      paidMoney ??= Math.round(money / unit);
+      if (feePercent !== null) paidFee = fee / unit;
+    }
+    return { instrument, type, ...timing, quantity, money, fee, feePercent, note, paidIn, paidMoney, paidFee };
+  }
+
+  // How much of `currency` one unit of `paid` was worth on that day.
+  async function unitsPer(paid, currency, date) {
+    await Promise.all([market.fx.cover(paid, date), market.fx.cover(currency, date)]);
+    const [from, to] = [market.fx.lookup(paid), market.fx.lookup(currency)];
+    if (!from || !to) throw new HttpError(503, 'FX_UNAVAILABLE', `The ${paid} exchange rate could not be collected. Try again in a minute.`);
+    return from(date) / to(date);
   }
 
   function assertLedger(userId, instrument, trades) {
@@ -296,6 +363,10 @@ export function createPortfolio({ db, market, config, log = console }) {
     quantity: row.quantity,
     money: row.money,
     fee: row.fee,
+    feePercent: row.fee_percent,
+    paidCurrency: row.paid_currency,
+    paidMoney: row.paid_money,
+    paidFee: row.paid_fee,
     price: row.money / row.quantity,
     note: row.note,
     createdAt: row.created_at,
@@ -314,7 +385,8 @@ export function createPortfolio({ db, market, config, log = console }) {
       userId,
     );
 
-  function summary(userId) {
+  // Fields ending in Usd keep that name for older clients; they are in the currency given by `currency`.
+  function summary(userId, currency = 'USD') {
     const holdings = latestPoints(userId).map((row) => ({
       instrumentId: row.instrument_id,
       platform: row.platform,
@@ -340,6 +412,14 @@ export function createPortfolio({ db, market, config, log = console }) {
       dayChangeUsd: row.pnl_usd - (row.previous_pnl_usd ?? 0),
       firstDate: row.first_date,
     }));
+    if (currency !== 'USD') {
+      const view = pointsIn(currency, userId);
+      for (const row of holdings) {
+        const points = view.get(row.instrumentId)?.points || [];
+        const [previous, last] = [points[points.length - 2], points[points.length - 1]];
+        if (last) Object.assign(row, { valueUsd: last.valueUsd, costUsd: last.costUsd, investedUsd: last.investedUsd, withdrawnUsd: last.withdrawnUsd, pnlUsd: last.pnlUsd, dayChangeUsd: last.pnlUsd - (previous?.pnlUsd ?? 0) });
+      }
+    }
     const total = (rows) => ({
       valueUsd: 0, investedUsd: 0, withdrawnUsd: 0, pnlUsd: 0, dayChangeUsd: 0,
       ...Object.fromEntries(['valueUsd', 'investedUsd', 'withdrawnUsd', 'pnlUsd', 'dayChangeUsd'].map((key) => [key, rows.reduce((sum, row) => sum + row[key], 0)])),
@@ -351,13 +431,15 @@ export function createPortfolio({ db, market, config, log = console }) {
         return { id, name: PLATFORMS[id].name, holdings: rows.filter((row) => row.quantity > 0).length, ...total(rows) };
       }),
       holdings,
+      currency,
+      currencies: VIEW_CURRENCIES.filter((item) => item === 'USD' || market.fx.perUsd(item)),
       khrPerUsd: market.fx.perUsd('KHR'),
       refreshMinutes: config.refreshMinutes,
       updatedAt: db.get('SELECT MAX(ts) AS ts FROM pnl_intraday WHERE user_id = ?', userId)?.ts ?? null,
     };
   }
 
-  function history(userId, scope, range) {
+  function history(userId, scope, range, currency = 'USD') {
     let filter = '';
     const params = [userId];
     const [kind, id] = String(scope || 'all').split(':');
@@ -368,6 +450,10 @@ export function createPortfolio({ db, market, config, log = console }) {
       filter = 'AND instrument_id = ?';
       params.push(integer(id, 'Instrument'));
     } else if (kind !== 'all') throw badRequest('Unknown scope');
+    if (currency !== 'USD') {
+      const chosen = [...pointsIn(currency, userId)].filter(([instrumentId, item]) => kind === 'all' || (kind === 'platform' ? item.platform === id : instrumentId === Number(id)));
+      return historyIn(currency, userId, chosen, range, kind === 'instrument');
+    }
     const sums = 'SUM(value_usd) AS value, SUM(invested_usd) AS invested, SUM(withdrawn_usd) AS withdrawn, SUM(pnl_usd) AS pnl';
 
     if (range === '1D') {
@@ -380,6 +466,35 @@ export function createPortfolio({ db, market, config, log = console }) {
     const from = RANGES[range] ? addDays(today(), -RANGES[range]) : '';
     const native = kind === 'instrument' ? ', MAX(price) AS price, MAX(price_source) AS source, SUM(quantity) AS quantity' : '';
     return db.all(`SELECT date AS t, ${sums}${native} FROM pnl_points WHERE user_id = ? ${filter} AND date >= ? GROUP BY date ORDER BY date`, ...params, from);
+  }
+
+  function historyIn(currency, userId, chosen, range, single) {
+    const sums = new Map();
+    const add = (t, values, extra) => {
+      const row = sums.get(t) || sums.set(t, { t, value: 0, invested: 0, withdrawn: 0, pnl: 0 }).get(t);
+      for (const key of ['value', 'invested', 'withdrawn', 'pnl']) row[key] += values[key];
+      Object.assign(row, extra);
+    };
+    if (range === '1D') {
+      // Money put in and withdrawn do not change during these points: they start anew whenever a transaction changes.
+      const last = new Map(chosen.map(([instrumentId, item]) => [instrumentId, item.points[item.points.length - 1]]));
+      const perDollar = 1 / market.fx.lookup(currency)(today());
+      for (const row of db.all('SELECT ts, instrument_id, value_usd FROM pnl_intraday WHERE user_id = ? AND ts >= ? ORDER BY ts', userId, new Date(Date.now() - 86_400_000).toISOString())) {
+        const point = last.get(row.instrument_id);
+        if (!point) continue;
+        const value = row.value_usd * perDollar;
+        add(row.ts, { value, invested: point.investedUsd, withdrawn: point.withdrawnUsd, pnl: value + point.withdrawnUsd - point.investedUsd });
+      }
+      return [...sums.values()];
+    }
+    oneOf(range, 'Range', Object.keys(RANGES));
+    const from = RANGES[range] ? addDays(today(), -RANGES[range]) : '';
+    for (const [, item] of chosen) {
+      for (const p of item.points) {
+        if (p.date >= from) add(p.date, { value: p.valueUsd, invested: p.investedUsd, withdrawn: p.withdrawnUsd, pnl: p.pnlUsd }, single ? { price: p.price, source: p.source, quantity: p.quantity } : undefined);
+      }
+    }
+    return [...sums.values()].sort((a, b) => (a.t < b.t ? -1 : 1));
   }
 
   const router = express.Router();
@@ -403,13 +518,15 @@ export function createPortfolio({ db, market, config, log = console }) {
     const platform = oneOf(req.query.platform, 'Platform', PLATFORM_IDS);
     const query = text(req.query.q ?? '', 'Search', { min: 0, max: 60 });
     const offset = integer(req.query.offset ?? 0, 'Offset', { min: 0, max: 100_000 });
+    const markets = PLATFORMS[platform].markets || {};
+    const currency = req.query.market ? markets[oneOf(req.query.market, 'Market', Object.keys(markets))] : null;
     if (query && !offset) await market.searchLive(platform, query);
     const like = query.replace(/[\\%_]/g, '\\$&');
     const rows = db.all(
       `SELECT id, platform, symbol, name, type, exchange, currency FROM instruments
-       WHERE platform = ? AND active = 1 AND (symbol LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\')
+       WHERE platform = ? AND active = 1 AND (? IS NULL OR currency = ?) AND (symbol LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\')
        ORDER BY CASE WHEN symbol = ? COLLATE NOCASE THEN 0 WHEN symbol LIKE ? ESCAPE '\\' THEN 1 ELSE 2 END, rank, symbol LIMIT 41 OFFSET ?`,
-      platform, `%${like}%`, `%${like}%`, query, `${like}%`, offset,
+      platform, currency, currency, `%${like}%`, `%${like}%`, query, `${like}%`, offset,
     );
     res.json({ items: rows.slice(0, 40), more: rows.length > 40 });
   });
@@ -421,13 +538,20 @@ export function createPortfolio({ db, market, config, log = console }) {
       return [...new Set(value.filter((item) => typeof item === 'string' && pattern.test(item)))].slice(0, max);
     };
     const symbols = list(req.body.symbols, /^[A-Z0-9.]{1,12}$/, 60);
-    const words = list(req.body.words, /^[\p{L}\d]{4,30}$/u, 12);
+    const words = list(req.body.words, /^[\p{L}\d]{4,30}$/u, 30);
     const columns = 'id, platform, symbol, name, type, exchange, currency, rank';
     const found = new Map();
     for (const symbol of symbols) for (const row of db.all(`SELECT ${columns} FROM instruments WHERE symbol = ? AND active = 1`, symbol)) found.set(row.id, row);
     for (const word of words) for (const row of db.all(`SELECT ${columns} FROM instruments WHERE name LIKE ? AND active = 1 ORDER BY rank LIMIT 12`, `${word}%`)) found.set(row.id, row);
     res.json([...found.values()]);
   });
+
+  // Older CSX closes are month-end values only; this is the first day after which no gap is longer than a week or two.
+  function dailySince(instrument) {
+    const dates = db.all('SELECT date FROM prices WHERE series = ? ORDER BY date DESC', seriesOf(instrument)).map((row) => row.date);
+    const gap = dates.findIndex((date, index) => index + 1 < dates.length && dates[index + 1] < addDays(date, -14));
+    return dates.length ? dates[gap < 0 ? dates.length - 1 : gap] : null;
+  }
 
   router.get('/instruments/:id', (req, res) => {
     const instrument = instrumentById(req.params.id);
@@ -436,6 +560,7 @@ export function createPortfolio({ db, market, config, log = console }) {
       id: instrument.id, platform: instrument.platform, symbol: instrument.symbol, name: instrument.name, type: instrument.type,
       exchange: instrument.exchange, currency: instrument.currency, price: quote?.price ?? null, priceAsOf: quote?.as_of ?? null,
       firstMarketDate: db.get('SELECT MIN(date) AS date FROM prices WHERE series = ?', seriesOf(instrument))?.date ?? null,
+      dailySince: dailySince(instrument),
       source: PLATFORMS[instrument.platform].source,
     });
   });
@@ -445,8 +570,11 @@ export function createPortfolio({ db, market, config, log = console }) {
     const timing = readTiming(req.query);
     const [quote] = await track([{ label: `Looking up the ${instrument.symbol} price on ${longDate(timing.date)}`, run: () => market.priceOn(instrument, { ...timing, userId: req.user.id }) }], onProgress);
     const trades = tradesOf(req.user.id, instrument.id).filter((trade) => String(trade.id) !== req.query.except);
+    const paidIn = req.query.paidIn ? oneOf(req.query.paidIn, 'Currency', PAY_CURRENCIES) : null;
     return {
       body: {
+        // How much of `paidIn` one unit of the investment's currency cost that day.
+        ...(paidIn && paidIn !== instrument.currency ? { paidRate: await unitsPer(instrument.currency, paidIn, timing.date).catch(() => null) } : {}),
         price: quote?.price ?? null,
         asOf: quote?.asOf ?? null,
         source: quote?.source ?? null,
@@ -509,9 +637,9 @@ export function createPortfolio({ db, market, config, log = console }) {
     const stamp = new Date().toISOString();
     const id = db.tx(() => {
       const { lastInsertRowid } = db.run(
-        `INSERT INTO transactions (user_id, instrument_id, type, traded_at, trade_date, trade_time, quantity, money, fee, note, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        req.user.id, trade.instrument.id, trade.type, new Date(trade.at).toISOString(), trade.date, trade.time, trade.quantity, trade.money, trade.fee, trade.note, stamp, stamp,
+        `INSERT INTO transactions (user_id, instrument_id, type, traded_at, trade_date, trade_time, quantity, money, fee, fee_percent, paid_currency, paid_money, paid_fee, note, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        req.user.id, trade.instrument.id, trade.type, new Date(trade.at).toISOString(), trade.date, trade.time, trade.quantity, trade.money, trade.fee, trade.feePercent, trade.paidIn, trade.paidMoney, trade.paidFee, trade.note, stamp, stamp,
       );
       assertLedger(req.user.id, trade.instrument, tradesOf(req.user.id, trade.instrument.id));
       if (!background) rebuild(req.user.id, { changedId: trade.instrument.id });
@@ -533,8 +661,8 @@ export function createPortfolio({ db, market, config, log = console }) {
     const { trade, calculated } = await (background ? checkTrade : prepareTrade)(req.user.id, req.body, existing, onProgress);
     db.tx(() => {
       const { changes } = db.run(
-        `UPDATE transactions SET type = ?, traded_at = ?, trade_date = ?, trade_time = ?, quantity = ?, money = ?, fee = ?, note = ?, updated_at = ? WHERE id = ? AND user_id = ?`,
-        trade.type, new Date(trade.at).toISOString(), trade.date, trade.time, trade.quantity, trade.money, trade.fee, trade.note, new Date().toISOString(), existing.id, req.user.id,
+        `UPDATE transactions SET type = ?, traded_at = ?, trade_date = ?, trade_time = ?, quantity = ?, money = ?, fee = ?, fee_percent = ?, paid_currency = ?, paid_money = ?, paid_fee = ?, note = ?, updated_at = ? WHERE id = ? AND user_id = ?`,
+        trade.type, new Date(trade.at).toISOString(), trade.date, trade.time, trade.quantity, trade.money, trade.fee, trade.feePercent, trade.paidIn, trade.paidMoney, trade.paidFee, trade.note, new Date().toISOString(), existing.id, req.user.id,
       );
       if (!changes) throw notFound('That transaction does not exist');
       assertLedger(req.user.id, trade.instrument, tradesOf(req.user.id, trade.instrument.id));
@@ -556,8 +684,11 @@ export function createPortfolio({ db, market, config, log = console }) {
   });
 
   router.get('/portfolio/jobs', (req, res) => res.json([...(jobs.get(req.user.id)?.values() || [])].map(jobView)));
-  router.get('/portfolio/summary', (req, res) => res.json(summary(req.user.id)));
-  router.get('/portfolio/history', (req, res) => res.json(history(req.user.id, req.query.scope, req.query.range)));
+  router.get('/portfolio/summary', async (req, res) => res.json(summary(req.user.id, await viewCurrency(req))));
+  router.get('/portfolio/history', async (req, res) => {
+    const currency = await viewCurrency(req);
+    res.json(history(req.user.id, req.query.scope, req.query.range, currency));
+  });
   router.post('/portfolio/refresh', perUser(4), withProgress(async (req, onProgress) => {
     await refreshAll({ onProgress });
     return { body: { ok: true } };

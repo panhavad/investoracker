@@ -96,3 +96,14 @@ export const post = (path, body = {}, report) => api(path, { method: 'POST', bod
 export const put = (path, body, report) => api(path, { method: 'PUT', body, report });
 export const patch = (path, body, report) => api(path, { method: 'PATCH', body, report });
 export const remove = (path, report) => api(path, { method: 'DELETE', report });
+
+// The currency the user chose to see the portfolio in, kept on this device.
+export const VIEW_CURRENCIES = ['USD', 'KHR', 'JPY'];
+export function chosenCurrency() {
+  try {
+    const saved = localStorage.getItem('currency');
+    return VIEW_CURRENCIES.includes(saved) ? saved : 'USD';
+  } catch {
+    return 'USD';
+  }
+}

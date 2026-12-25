@@ -141,6 +141,7 @@ svg { flex: none; }
 
 .modal { width: min(480px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); padding: 0; border: 1px solid var(--line); border-radius: 18px; background: var(--raised); color: var(--text); box-shadow: var(--shadow-high); overflow: auto; }
 .modal.wide { width: min(640px, calc(100vw - 24px)); }
+.modal.large { width: min(920px, calc(100vw - 24px)); }
 .modal::backdrop, .palette::backdrop { background: rgb(10 18 15 / 0.5); }
 .modal > header { display: flex; justify-content: space-between; gap: 12px; padding: 20px 20px 0; }
 .modal > header h2 { font-size: 1.2rem; }

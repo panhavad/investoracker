@@ -23,6 +23,8 @@ export function money(value, currency = 'USD', { sign = false, compact = false }
 
 export function price(value, currency) {
   if (value === null || value === undefined) return '-';
+  // Some Tokyo prices have a fraction of a yen.
+  if (WHOLE.includes(currency) && value % 1) return formatter(`fraction|${currency}`, { style: 'currency', currency, currencyDisplay: symbolStyle(currency), minimumFractionDigits: 0, maximumFractionDigits: value < 1000 ? 1 : 0 }).format(value);
   if (value > 0 && value < 1) {
     return formatter(`price|${currency}`, { style: 'currency', currency, currencyDisplay: symbolStyle(currency), maximumSignificantDigits: 4 }).format(value);
   }

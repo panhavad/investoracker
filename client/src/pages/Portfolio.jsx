@@ -6,12 +6,12 @@ import {
 } from 'lucide-react';
 import { api, post, remove } from '../api.js';
 import { parsePrices } from '../prices.js';
-import { useApp, useLoad } from '../state.jsx';
+import { useAmount, useApp, useLoad } from '../state.jsx';
 import { ago, day, localDate, money, percent, plural, price, quantity, returnOf, share, tone } from '../format.js';
 import { Donut, PnlChart } from '../components/Chart.jsx';
 import { Loader, Loading } from '../components/Loader.jsx';
 import { HoldingsTable, TradeIcon, TradesTable } from '../components/Tables.jsx';
-import { Button, Empty, Field, FormError, LoadError, Modal, PLATFORM, Segments, Tile, useAction } from '../components/ui.jsx';
+import { Button, Empty, Field, FormError, LoadError, Modal, PLATFORM, platformName, Segments, Tile, useAction } from '../components/ui.jsx';
 
 function Stat({ icon, tint, value, label, note, className = '' }) {
   return (
@@ -24,7 +24,7 @@ function Stat({ icon, tint, value, label, note, className = '' }) {
 }
 
 function Stats({ totals, rows }) {
-  const { usd } = useApp();
+  const usd = useAmount();
   const active = rows.filter((row) => row.quantity > 0);
   const best = [...rows].filter((row) => row.investedUsd > 0).sort((a, b) => returnOf(b) - returnOf(a))[0];
   return (
@@ -81,7 +81,8 @@ function Returns({ rows }) {
 }
 
 export function Overview() {
-  const { user, usd, dataVersion } = useApp();
+  const { user, dataVersion } = useApp();
+  const usd = useAmount();
   const { portfolio, holdings, openTrade, jobs } = useOutletContext();
   const refresh = useRefresh();
   const recent = useLoad('Loading your transactions', (report) => api('/transactions', { report }), [dataVersion]);
@@ -131,7 +132,7 @@ export function Overview() {
             {recent.data?.length ? (
               <ul className="activity">
                 {recent.data.slice(0, 5).map((row) => (
-                  <li key={row.id}><TradeIcon type={row.type} /><div><b>{row.type === 'BUY' ? 'Bought' : 'Withdrew'} {row.symbol}</b><small>{money(row.money, row.currency)}, {PLATFORM[row.platform].short}</small></div><time>{day(row.date)}</time></li>
+                  <li key={row.id}><TradeIcon type={row.type} /><div><b>{row.type === 'BUY' ? 'Bought' : 'Withdrew'} {row.symbol}</b><small>{row.paidCurrency ? money(row.paidMoney, row.paidCurrency) : money(row.money, row.currency)}, {platformName(row)}</small></div><time>{day(row.date)}</time></li>
                 ))}
               </ul>
             ) : recent.data || recent.error ? <p className="quiet">{recent.error ? recent.error.message : 'Purchases and withdrawals show up here.'}</p> : <Loading of={[recent]} />}
@@ -261,7 +262,8 @@ function PriceModal({ instrument, onClose }) {
 
 export function Holding() {
   const id = Number(useParams().id);
-  const { usd, dataVersion, changed, toast } = useApp();
+  const { dataVersion, changed, toast } = useApp();
+  const usd = useAmount();
   const { holdings, portfolio, openTrade, jobs } = useOutletContext();
   const job = jobs.find((item) => item.instrumentId === id);
   const [adding, setAdding] = useState(false);
@@ -272,7 +274,8 @@ export function Holding() {
   if (!info.data || !portfolio.data) return <Loading of={[portfolio, info, trades, own]} skeleton="page" />;
   const instrument = info.data;
   const row = holdings.find((item) => item.instrumentId === id);
-  const gap = row && instrument.platform === 'csx' && (!instrument.firstMarketDate || row.firstDate < instrument.firstMarketDate);
+  const gap = row && instrument.platform === 'csx' && (!instrument.dailySince || row.firstDate < instrument.dailySince);
+  const monthly = gap && instrument.firstMarketDate && instrument.firstMarketDate < instrument.dailySince;
 
   async function drop(date) {
     try {
@@ -288,7 +291,7 @@ export function Holding() {
       <div className="page-head">
         <div className="asset big">
           <Tile icon={PLATFORM[instrument.platform].icon} tint={PLATFORM[instrument.platform].tint} size={22} />
-          <div><h2>{instrument.symbol}</h2><p>{instrument.name}, <Link to={`/app/platform/${instrument.platform}`}>{PLATFORM[instrument.platform].name}</Link></p></div>
+          <div><h2>{instrument.symbol}</h2><p>{instrument.name}, <Link to={`/app/platform/${instrument.platform}`}>{instrument.currency === 'JPY' ? 'Moomoo Japan' : PLATFORM[instrument.platform].name}</Link></p></div>
         </div>
         <div className="actions">
           {row?.quantity > 0 && <Button icon={ArrowDownToLine} onClick={() => openTrade('WITHDRAW', { instrument })}>Withdraw money</Button>}
@@ -316,7 +319,7 @@ export function Holding() {
           {gap && (
             <div className="notice">
               <History size={18} />
-              <p>The CSX does not publish past prices, so {instrument.symbol} is collected {instrument.firstMarketDate ? `from ${day(instrument.firstMarketDate)}` : 'from the next update'}. Before that the chart uses the price you paid. Add past prices to fill it in.</p>
+              <p>{monthly ? `Until ${day(instrument.dailySince)} only month-end prices are published for ${instrument.symbol}, from ${day(instrument.firstMarketDate)}. The chart moves in monthly steps there${row.firstDate < instrument.firstMarketDate ? ' and uses the price you paid before that' : ''}.` : `No past prices are published for ${instrument.symbol}, so it is collected ${instrument.dailySince ? `from ${day(instrument.dailySince)}` : 'from the next update'}. Before that the chart uses the price you paid.`} Add past prices to fill in more days.</p>
               <Button icon={CalendarPlus} onClick={() => setAdding(true)}>Add past prices</Button>
             </div>
           )}

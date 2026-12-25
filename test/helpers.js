@@ -1,4 +1,5 @@
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { openDatabase } from '../server/db.js';
 import { createApp } from '../server/app.js';
 import { addDays, dateIn } from '../server/http.js';
@@ -7,6 +8,37 @@ export const TODAY = dateIn('Asia/Phnom_Penh');
 export const daysAgo = (days) => addDays(TODAY, -days);
 const DAY = 86_400_000;
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+
+// A minimal Excel file with the columns of the JPX listing.
+export function jpxFile(rows) {
+  const strings = [];
+  const cell = (value, column, row) => `<c r="${column}${row}" t="s"><v>${strings.push(value) - 1}</v></c>`;
+  const sheet = `<worksheet><sheetData>${[['Effective Date', 'Local Code', 'Name (English)', 'Section/Products'], ...rows].map((values, i) => `<row r="${i + 1}">${values.map((value, j) => cell(value, 'ABCD'[j], i + 1)).join('')}</row>`).join('')}</sheetData></worksheet>`;
+  const files = [['xl/worksheets/sheet1.xml', sheet], ['xl/sharedStrings.xml', `<sst>${strings.map((value) => `<si><t>${value.replace(/&/g, '&amp;')}</t></si>`).join('')}</sst>`]];
+  const parts = [];
+  const directory = [];
+  let offset = 0;
+  for (const [name, content] of files) {
+    const data = zlib.deflateRawSync(content);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(name.length, 26);
+    const entry = Buffer.alloc(46);
+    entry.writeUInt32LE(0x02014b50, 0);
+    entry.writeUInt16LE(8, 10);
+    entry.writeUInt32LE(data.length, 20);
+    entry.writeUInt16LE(name.length, 28);
+    entry.writeUInt32LE(offset, 42);
+    parts.push(local, Buffer.from(name), data);
+    directory.push(entry, Buffer.from(name));
+    offset += 30 + name.length + data.length;
+  }
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(files.length, 10);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...parts, ...directory, end]);
+}
 
 /**
  * Stands in for every price source. `market.yahoo[symbol]` and `market.binance[pair]` map a date to a close;
@@ -21,6 +53,10 @@ export function fakeMarket() {
     binance: { BTCUSDT: () => 50_000 },
     csx: [{ stock: 'ABC', close: '10,000', created_at: `${daysAgo(2)}T17:30:00+07:00` }, { stock: 'NEWCO', close: '2,500', created_at: `${daysAgo(2)}T17:30:00+07:00` }, { stock: 'HALT', close: '-', created_at: `${daysAgo(2)}T17:30:00+07:00` }],
     khr: () => 4000,
+    // companiesmarketcap.com: { SYMBOL: { usd, history: [[date, riel, rate]] } }
+    site: null,
+    jpx: null,
+    fx: () => 8,
     google: null,
   };
   market.fetch = async (input) => {
@@ -28,6 +64,14 @@ export function fakeMarket() {
     market.calls.push(url.href);
     if (url.host === 'oauth2.googleapis.com') return json(market.google || {}, market.google ? 200 : 400);
     if (market.down) throw new Error('network down');
+    if (url.host === 'www.jpx.co.jp') return market.jpx ? new Response(market.jpx) : json({}, 404);
+    if (url.host === 'companiesmarketcap.com') {
+      if (!market.site) return json({}, 503);
+      const slug = url.pathname.split('/')[1];
+      if (slug === 'cambodia') return new Response(`<table><tr><th>Name</th></tr>${Object.entries(market.site).map(([symbol, item]) => `<tr><td><a href="/${symbol.toLowerCase()}-company/overview/"><div class="company-name">${symbol} &amp; Co</div><div class="company-code"><span class="rank">1</span>${symbol}.KH</div></a></td><td><div class="price">$${item.usd.toFixed(2)}</div></td></tr>`).join('')}</table>`);
+      const item = market.site[slug.replace('-company', '').toUpperCase()];
+      return new Response(`<script>data = ${JSON.stringify([...item.history.map(([date, riel, rate]) => ({ d: Date.parse(date) / 1000, v: riel / rate })), { d: Date.now() / 1000, v: item.usd }])};</script>`);
+    }
     if (url.pathname.endsWith('/csx-summary')) return json({ data: market.csx });
     if (url.pathname.endsWith('/exchange-rate') && market.khr(url.searchParams.get('date')) === null) return json({}, 404);
     if (url.pathname.endsWith('/exchange-rate')) return json({ data: { average: market.khr(url.searchParams.get('date')) } });
@@ -36,7 +80,7 @@ export function fakeMarket() {
     }
     if (url.pathname.includes('/finance/chart/')) {
       const symbol = decodeURIComponent(url.pathname.split('/').pop());
-      const close = symbol.endsWith('=X') ? () => 8 : market.yahoo[symbol];
+      const close = symbol.endsWith('=X') ? (date) => market.fx(symbol.slice(0, 3), date) : market.yahoo[symbol];
       if (!close) return json({ chart: { result: null } }, 404);
       const timestamp = [];
       const closes = [];
@@ -65,7 +109,7 @@ export function fakeMarket() {
 export async function startApp({ rateLimits = false, distDir = path.resolve('test/fixtures/dist'), config: overrides = {} } = {}) {
   const market = fakeMarket();
   const db = openDatabase(':memory:');
-  const config = { dev: false, version: '9.9.9', releaseDate: '2026-01-31', buildId: 'test-build', secret: 'test-secret-test-secret-test-secret', publicUrl: '', trustProxy: 0, timezone: 'Asia/Phnom_Penh', refreshMinutes: 5, rateLimits, ...overrides };
+  const config = { dev: false, version: '9.9.9', releaseDate: '2026-01-31', buildId: 'test-build', secret: 'test-secret-test-secret-test-secret', publicUrl: '', trustProxy: 0, timezone: 'Asia/Phnom_Penh', refreshMinutes: 5, pagePause: 0, rateLimits, ...overrides };
   const quiet = { warn() {}, error() {} };
   const created = createApp({ db, config, fetchImpl: market.fetch, log: quiet, distDir });
   created.serveClient();

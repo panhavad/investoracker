@@ -9,7 +9,11 @@ Read this whole file before doing any work here, in every session. **Owner requi
 - JavaScript-based system that tracks invested money on four platforms: Cambodia CSX, Binance, Moomoo and Fidelity NetBenefits (written "NetFedility" in the original request).
 - Each platform has its own list of investments. The user selects one and enters when they bought it and the amount or money they put in. Prices are collected automatically.
 - Time inputs use the 24-hour format and go down to the second.
-- The user can add a photo of a trade; the system recognizes the values and fills in the form for them.
+- The user can add a photo of a trade; the system recognizes the values and fills in the form for them. One photo may show several stocks at the same time, and all of them are recognized.
+- Use the fee as the photo shows it: a percentage when it is printed as %, money when it is printed as a currency amount.
+- On CSX pictures, "Current Security" is the number of shares.
+- CSX prices come from https://companiesmarketcap.com/.
+- Moomoo includes Moomoo Japan, and the Japanese yen (JPY) is supported.
 - After an entry, go through all price history up to now and fill in profit and loss from the purchase time to now. When this takes time, show the user that the calculation is running in the background.
 - Draw the graph from the purchase date to now, and store every calculated profit and loss point.
 - The user can enter money they withdraw, so the figures stay real.
@@ -76,8 +80,10 @@ Read this whole file before doing any work here, in every session. **Owner requi
 - Use `TimeField` (`client/src/components/ui.jsx`) for times, never `type="time"`: the browser would show it in the format of the device language.
 - Photos are read in the browser (`client/src/photo.js`, rules in `client/src/photo-text.js`) and are never uploaded or sent to another service. Only fill in what is printed, and let the user check it before saving.
 - The interface saves entries with `background: true`; `calculateLater` in `server/portfolio.js` then does the slow work. Keep the older form without it working.
+- Moomoo Japan is part of the platform `moomoo`: Tokyo shares have the currency JPY and a symbol such as `7203.T`. Show its name with `platformName` (`client/src/components/ui.jsx`).
+- Never convert portfolio totals with today's rate. Views in KHR or JPY use the rate of each day (`pointsIn` in `server/portfolio.js`), otherwise a currency move shows a false profit.
 - Use the color variables in `client/src/styles.css`, never fixed colors, so both themes work.
 - Every new API route needs `requireActive` or `requireAdmin`, and every portfolio query must filter by the signed-in user.
 - Keep the build check (`X-App-Build`) and the cache headers in `server/app.js`: they make updates appear immediately.
 - Update the diagrams in `README.md` when a workflow changes.
-- CSX prices come only from the government open data feed. The exchange's own site has a bot check: do not bypass it.
+- `server/market/marketcap.js` reads only the free pages of companiesmarketcap.com, one at a time and at most every 10 minutes; do not use its paid downloads. The government open data feed stays as the second source for exact closes and for companies the site does not list. The exchange's own site has a bot check: do not bypass it.

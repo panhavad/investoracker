@@ -1,7 +1,7 @@
 export const PLATFORMS = {
-  csx: { name: 'Cambodia CSX', currency: 'KHR', source: 'Cambodia open data portal (data.mef.gov.kh)' },
+  csx: { name: 'Cambodia CSX', currency: 'KHR', source: 'CompaniesMarketCap and the Cambodia open data portal' },
   binance: { name: 'Binance', currency: 'USD', source: 'Binance public market data' },
-  moomoo: { name: 'Moomoo', currency: 'USD', source: 'Yahoo Finance' },
+  moomoo: { name: 'Moomoo', currency: 'USD', source: 'Yahoo Finance', markets: { US: 'USD', JP: 'JPY', HK: 'HKD' } },
   fidelity: { name: 'Fidelity NetBenefits', currency: 'USD', source: 'Yahoo Finance' },
 };
 
@@ -51,4 +51,11 @@ export const FIDELITY_FUNDS = [
   ['FXNAX', 'Fidelity U.S. Bond Index Fund'], ['FCNTX', 'Fidelity Contrafund'], ['FBGRX', 'Fidelity Blue Chip Growth Fund'],
   ['FSPGX', 'Fidelity Large Cap Growth Index Fund'], ['FSMDX', 'Fidelity Mid Cap Index Fund'], ['FSSNX', 'Fidelity Small Cap Index Fund'],
   ['FBALX', 'Fidelity Balanced Fund'], ['FDKLX', 'Fidelity Freedom Index 2060 Fund'], ['FIPFX', 'Fidelity Freedom Index 2050 Fund'],
+];
+
+export const POPULAR_JP = [
+  ['7203.T', 'Toyota Motor Corporation'], ['6758.T', 'Sony Group Corporation'], ['7974.T', 'Nintendo Co., Ltd.'], ['8306.T', 'Mitsubishi UFJ Financial Group, Inc.'],
+  ['9984.T', 'SoftBank Group Corp.'], ['9432.T', 'NTT, Inc.'], ['6861.T', 'Keyence Corporation'], ['8035.T', 'Tokyo Electron Limited'], ['6501.T', 'Hitachi, Ltd.'],
+  ['9983.T', 'Fast Retailing Co., Ltd.'], ['7267.T', 'Honda Motor Co., Ltd.'], ['8058.T', 'Mitsubishi Corporation'], ['4063.T', 'Shin-Etsu Chemical Co., Ltd.'], ['7011.T', 'Mitsubishi Heavy Industries, Ltd.'],
+  ['1306.T', 'NEXT FUNDS TOPIX Exchange Traded Fund', 'ETF'], ['1321.T', 'NEXT FUNDS Nikkei 225 Exchange Traded Fund', 'ETF'],
 ];

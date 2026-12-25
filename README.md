@@ -39,7 +39,7 @@ Every push to `main` runs the [Docker release](.github/workflows/docker-release.
 | Tag | Meaning |
 | --- | --- |
 | `latest` | Newest push to `main` |
-| `1.2.1` | Version in `package.json`; replaced when the same version is pushed again |
+| `1.4.0` | Version in `package.json`; replaced when the same version is pushed again |
 | `sha-abc1234` | One exact commit; use it to go back to an earlier build |
 
 `docker-compose.yml` still builds locally and does not use this package. Servers are never updated by the workflow. Images are built for `linux/amd64`.
@@ -60,10 +60,12 @@ flowchart LR
     Timer["Timer, every 5 min"]
     DB[("SQLite<br/>/data volume")]
   end
-  CSX["data.mef.gov.kh<br/>CSX prices, USD/KHR"]
+  CSX["data.mef.gov.kh<br/>exact CSX closes, USD/KHR"]
+  Cap["companiesmarketcap.com<br/>CSX prices, month-end history"]
   Binance["Binance public data"]
   Yahoo["Yahoo Finance<br/>stocks, ETFs, funds, splits"]
   Nasdaq["nasdaqtrader.com<br/>US listings"]
+  Jpx["jpx.co.jp<br/>Tokyo listings"]
   Google["Google sign-in"]
 
   Browser --> Tunnel --> Static
@@ -74,9 +76,11 @@ flowchart LR
   Portfolio --> Market --> DB
   Timer --> Portfolio
   Market --> CSX
+  Market --> Cap
   Market --> Binance
   Market --> Yahoo
   Market --> Nasdaq
+  Market --> Jpx
   Auth --> Google
 ```
 
@@ -93,14 +97,16 @@ flowchart LR
 
 | Platform | Investments to choose from | Prices |
 | --- | --- | --- |
-| Cambodia CSX | Every listed company; new listings appear by themselves | Cambodian government open data portal |
+| Cambodia CSX | Every listed company; new listings appear by themselves | companiesmarketcap.com: current prices and month-end closes since August 2022. Cambodian government open data portal: exact closes, some days late, and companies the site does not list |
 | Binance | Every coin traded against USDT, with USDT counted as one US dollar | Binance public market data, exact to the minute of your purchase |
-| Moomoo | All US stocks and ETFs, plus Hong Kong, Singapore, Australia, Japan, Malaysia and Canada through search | Yahoo Finance |
+| Moomoo, including Moomoo Japan | All US stocks and ETFs, every Tokyo stock, ETF and REIT from the official JPX list, plus Hong Kong, Singapore, Australia, Malaysia and Canada through search | Yahoo Finance |
 | Fidelity NetBenefits | US stocks, ETFs and mutual funds | Yahoo Finance |
 
 Known limits:
 
-- **CSX has no public price history.** Collection starts when the application is first run. Before that the chart holds the price you paid; add past prices by hand or import a CSV on the holding's page to fill the gap. The government feed can also lag several days, so each price shows its date.
+- **CSX history is monthly.** CompaniesMarketCap shows one closing price per month for free, so charts move in monthly steps until daily collection started. Add past prices by hand or import a CSV on the holding's page to fill in more days. DBDE, JSL and PCG are not on the site and have no history.
+- CompaniesMarketCap shows dollars. Month-end closes are converted back to riel, exactly on about 6 days in 10 and otherwise closely. A current price is rounded to cents there, so it can be slightly off until the official close arrives.
+- The terms of CompaniesMarketCap allow reuse for editorial purposes only and ask for permission for other uses. Ask them before offering this service to others.
 - Yahoo Finance is an unofficial source without a guarantee. If it fails, the last known prices stay in use, the failure is shown under Settings, and missing days are filled in later.
 - Employer-only funds without a public ticker (some 401(k) trusts) cannot be priced automatically and are not in the list.
 - The USD/KHR feed has no old rates (it appears to begin around 2025) and limits how often it can be called. Older days use the first known rate, and a long period is completed over several refreshes.
@@ -110,11 +116,13 @@ Known limits:
 
 `profit = value now + money withdrawn - money put in`
 
+- The portfolio can be shown in dollars, riel or yen. Riel and yen figures are calculated with the rate of each day, so profit in yen includes what the yen gained or lost, as it does for someone who saves in yen. Percentages therefore differ between currencies.
+- US and other foreign shares at Moomoo can be entered in yen. The yen amount is kept and converted with the market rate of that day; the rate Moomoo charged may differ a little.
 - Every day since the purchase is stored. Charts longer than 600 days draw fewer points, keeping every high, low and trade day.
 - Fees are added to money put in, and taken off money withdrawn.
 - Average cost is used for what remains after a partial withdrawal.
 - Quantities bought before a share split are adjusted to today's shares.
-- Foreign currency is converted with the rate of the day the money moved, and value with the rate of each charted day. The KHR view shows the dollar figures at the latest rate.
+- Foreign currency is converted with the rate of the day the money moved, and value with the rate of each charted day.
 
 ## Workflows
 
@@ -129,7 +137,7 @@ sequenceDiagram
   participant D as Database
   alt From a photo
     U->>W: Choose, drop or paste a photo
-    W->>W: Read the text on this device, find date, time, quantity, money and fee
+    W->>W: Read the text twice on this device, find every trade and compare both readings
     W->>A: Only the possible symbols and names
     A-->>W: Matching investments
   else By hand
@@ -153,9 +161,26 @@ sequenceDiagram
 
 ![Read from a photo](docs/screenshots/photo-filled.png)
 
-The photo reader understands printed English text: order details and confirmations showing one trade. Photos never leave the device. It only fills in what it finds, points out what is missing or does not add up, and the user confirms before saving. Khmer text is not recognized.
+![Several trades from one photo](docs/screenshots/photo-several.png)
+
+The photo reader understands printed English text: order details, confirmations, order histories and lists of holdings, with one or many trades per photo and up to 10 photos at once. Several trades are shown in a list to check before anything is saved, and trades recorded earlier are not selected. A fee is taken as printed, in money or in percent; a fee paid in the traded coin is converted at the trade price. "Current Security" on CSX screens is the number of shares. Photos never leave the device. It only fills in what it finds, points out what is missing or does not add up, and the user confirms before saving. Khmer and Japanese text is not recognized.
 
 ![Background calculation](docs/screenshots/background.png)
+### Moomoo Japan and yen
+
+```mermaid
+flowchart LR
+  A[Add purchase, Moomoo] --> B{Country}
+  B -- Japan --> C[Tokyo share, price and money in yen]
+  B -- US or other --> D{Paid in}
+  D -- Own currency --> E[Save]
+  D -- Yen --> F[Convert with the rate of that day,<br/>keep the yen amount] --> E
+  C --> E
+  E --> G[Show everything in USD, KHR or JPY<br/>with the rate of each day]
+```
+
+![Portfolio in yen](docs/screenshots/overview-yen.png)
+
 ### Withdraw money
 
 ```mermaid
@@ -296,17 +321,17 @@ Run `npm test` whenever a feature is added, changed or removed. Every run is add
 ### Summary
 
 <!-- test-summary:start -->
-Full suite: **PASSED**, 65 of 65 passed on 2026-12-25 10:36 UTC (version 1.2.1).
+Full suite: **PASSED**, 83 of 83 passed on 2026-12-25 11:30 UTC (version 1.4.0).
 
 | Area | Passed | Failed |
 | --- | ---: | ---: |
 | accounts.test.js | 11 | 0 |
 | engine.test.js | 10 | 0 |
-| photo.test.js | 9 | 0 |
-| portfolio.test.js | 17 | 0 |
+| photo.test.js | 21 | 0 |
+| portfolio.test.js | 23 | 0 |
 | security.test.js | 18 | 0 |
 <!-- test-summary:end -->
 
 <!-- security-summary:start -->
-Security suite: **PASSED**, 18 of 18 passed on 2026-12-25 10:37 UTC (version 1.2.1). Dependency audit (npm audit, all packages): 0 critical, 0 high, 0 moderate, 0 low.
+Security suite: **PASSED**, 18 of 18 passed on 2026-12-25 11:31 UTC (version 1.4.0). Dependency audit (npm audit, all packages): 0 critical, 0 high, 0 moderate, 0 low.
 <!-- security-summary:end -->

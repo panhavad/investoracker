@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { ChartSpline, Scale, TrendingUp } from 'lucide-react';
 import { api } from '../api.js';
 import { useApp, useLoad } from '../state.jsx';
+import { money } from '../format.js';
 import { day, tone } from '../format.js';
 import { thin } from '../thin.js';
 import { Loader, Loading, usePart } from './Loader.jsx';
@@ -16,15 +17,16 @@ const MODES = [
 ];
 
 export function PnlChart({ scope = 'all', title = 'Profit and loss', trades = NO_TRADES, note, calculating }) {
-  const { usd, dataVersion } = useApp();
+  const { currency, dataVersion } = useApp();
   const [range, setRange] = useState('ALL');
   const [mode, setMode] = useState('pnl');
   const part = usePart('canvas');
   const Canvas = part.data?.Canvas;
-  const history = useLoad(`Loading profit and loss for ${PERIODS[range]}`, async (report) => ({ range, rows: await api(`/portfolio/history?scope=${scope}&range=${range}`, { report }) }), [scope, range, dataVersion]);
+  const history = useLoad(`Loading profit and loss for ${PERIODS[range]}`, async (report) => ({ range, currency, rows: await api(`/portfolio/history?scope=${scope}&range=${range}&currency=${currency}`, { report }) }), [scope, range, currency, dataVersion]);
   const { data, reload } = history;
   const error = history.error || part.error;
-  const switching = data && data.range !== range && !history.error;
+  const switching = data && (data.range !== range || data.currency !== currency) && !history.error;
+  const usd = (amount, options) => money(amount, data?.currency, options);
 
   const rows = useMemo(() => (data?.rows || []).map((row) => ({ ...row, net: row.invested - row.withdrawn })), [data]);
   const drawn = useMemo(() => thin(rows, trades.map((trade) => trade.date)), [rows, trades]);

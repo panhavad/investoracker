@@ -2,13 +2,13 @@ import { ArrowDownToLine, ArrowUpRight, ChevronRight, Pencil, Trash2 } from 'luc
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { remove } from '../api.js';
-import { useApp } from '../state.jsx';
+import { useAmount, useApp } from '../state.jsx';
 import { day, money, percent, price, quantity, returnOf, tone } from '../format.js';
-import { Confirm, PLATFORM, Tile } from './ui.jsx';
+import { Confirm, PLATFORM, platformName, Tile } from './ui.jsx';
 import { TradeModal } from './TradeModal.jsx';
 
 export function HoldingsTable({ rows, showPlatform = true }) {
-  const { usd } = useApp();
+  const usd = useAmount();
   const navigate = useNavigate();
   return (
     <div className="table-wrap">
@@ -20,7 +20,7 @@ export function HoldingsTable({ rows, showPlatform = true }) {
               <td>
                 <div className="asset">
                   <Tile icon={PLATFORM[row.platform].icon} tint={PLATFORM[row.platform].tint} />
-                  <div><Link to={`/app/holding/${row.instrumentId}`} onClick={(event) => event.stopPropagation()}>{row.symbol}</Link><small>{showPlatform ? `${PLATFORM[row.platform].short}, ${row.name}` : row.name}</small></div>
+                  <div><Link to={`/app/holding/${row.instrumentId}`} onClick={(event) => event.stopPropagation()}>{row.symbol}</Link><small>{showPlatform ? `${platformName(row)}, ${row.name}` : row.name}</small></div>
                 </div>
               </td>
               <td className="num" data-label="Quantity">{row.quantity > 0 ? quantity(row.quantity) : <span className="quiet">Withdrawn</span>}</td>
@@ -53,11 +53,11 @@ export function TradesTable({ rows, showAsset = true }) {
           <tbody>
             {rows.map((row) => (
               <tr key={row.id}>
-                <td><div className="asset"><TradeIcon type={row.type} /><div>{showAsset ? <Link to={`/app/holding/${row.instrumentId}`}>{row.symbol}</Link> : <b>{row.type === 'BUY' ? 'Purchase' : 'Withdrawal'}</b>}<small>{showAsset ? `${row.type === 'BUY' ? 'Purchase' : 'Withdrawal'}, ${PLATFORM[row.platform].short}` : PLATFORM[row.platform].short}</small></div></div></td>
+                <td><div className="asset"><TradeIcon type={row.type} /><div>{showAsset ? <Link to={`/app/holding/${row.instrumentId}`}>{row.symbol}</Link> : <b>{row.type === 'BUY' ? 'Purchase' : 'Withdrawal'}</b>}<small>{showAsset ? `${row.type === 'BUY' ? 'Purchase' : 'Withdrawal'}, ${platformName(row)}` : platformName(row)}</small></div></div></td>
                 <td data-label="Date">{day(row.date)}<small>{row.time}</small></td>
                 <td className="num" data-label="Quantity">{quantity(row.quantity)}</td>
                 <td className="num" data-label="Price">{price(row.price, row.currency)}</td>
-                <td className="num" data-label="Money"><b>{money(row.money, row.currency)}</b>{row.fee > 0 && <small>fee {money(row.fee, row.currency)}</small>}</td>
+                <td className="num" data-label="Money"><b>{money(row.money, row.currency)}</b>{row.paidCurrency && <small>paid {money(row.paidMoney, row.paidCurrency)}</small>}{row.fee > 0 && <small>fee {money(row.fee, row.currency)}{row.feePercent !== null && ` (${row.feePercent}%)`}</small>}</td>
                 <td className="note-cell" data-label="Note">{row.note || <span className="quiet">-</span>}</td>
                 <td className="actions">
                   <button className="icon-button small" aria-label={`Edit ${row.symbol} transaction of ${day(row.date)}`} title="Edit" onClick={() => setEditing(row)}><Pencil size={15} /></button>

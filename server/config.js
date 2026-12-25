@@ -44,6 +44,7 @@ export function loadConfig(env = process.env, { dev = false } = {}) {
     trustProxy: Number(env.TRUST_PROXY) || 0,
     timezone: env.TZ || 'Asia/Phnom_Penh',
     refreshMinutes: Math.max(1, Number(env.PRICE_REFRESH_MINUTES) || 5),
+    pagePause: 1500,
     rateLimits: true,
   };
 }

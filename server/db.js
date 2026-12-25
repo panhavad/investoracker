@@ -124,6 +124,11 @@ const MIGRATIONS = [
     PRIMARY KEY (user_id, ts, instrument_id)
   ) WITHOUT ROWID;
   `,
+  'ALTER TABLE transactions ADD COLUMN fee_percent REAL',
+  // What was really paid when that was another currency than the investment's own, such as US shares bought with yen.
+  `ALTER TABLE transactions ADD COLUMN paid_currency TEXT;
+   ALTER TABLE transactions ADD COLUMN paid_money REAL;
+   ALTER TABLE transactions ADD COLUMN paid_fee REAL;`,
 ];
 
 export function openDatabase(file) {

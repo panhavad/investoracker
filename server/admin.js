@@ -145,10 +145,13 @@ export function createAdmin({ db, settings, vault, auth, config, portfolio, mark
       googleRedirectUri: auth.redirectUri(req),
       refreshMinutes: config.refreshMinutes,
       feeds: [
-        feed('Cambodia CSX prices', settings.get('csx_synced_at'), settings.get('csx_error'), `Latest trading day ${db.get("SELECT MAX(date) AS d FROM prices WHERE series LIKE 'csx:%'")?.d ?? 'not collected yet'}`),
+        feed('CSX prices, companiesmarketcap.com', settings.get('marketcap_synced_at'), settings.get('marketcap_error'), 'Current prices and month-end history'),
+        feed('CSX exact closes, open data portal', settings.get('csx_synced_at'), settings.get('csx_error'), 'Official closes, published with a delay'),
         feed('Held stocks, funds and coins', synced?.at, failing.map((row) => `${row.series}: ${row.error}`).join('; ') || null, `${db.get('SELECT COUNT(*) AS n FROM series_meta').n} price series`),
         feed('US stock and ETF list', settings.get('catalog_us_at'), settings.get('catalog_us_error'), `${db.get("SELECT COUNT(*) AS n FROM instruments WHERE platform = 'moomoo'").n.toLocaleString('en-US')} listings`),
+        feed('Tokyo stock list', settings.get('catalog_japan_at'), settings.get('catalog_japan_error'), `${db.get("SELECT COUNT(*) AS n FROM instruments WHERE platform = 'moomoo' AND currency = 'JPY'").n.toLocaleString('en-US')} listings`),
         feed('Binance coin list', settings.get('catalog_binance_at'), settings.get('catalog_binance_error'), `${db.get("SELECT COUNT(*) AS n FROM instruments WHERE platform = 'binance' AND active = 1").n} coins`),
+        feed('USD/JPY exchange rate', db.get("SELECT MAX(date) AS d FROM fx_rates WHERE currency = 'JPY'")?.d ?? null, null, market.fx.perUsd('JPY') ? `${market.fx.perUsd('JPY').toFixed(2)} yen per dollar` : 'Not collected yet'),
         feed('USD/KHR exchange rate', db.get("SELECT MAX(date) AS d FROM fx_rates WHERE currency = 'KHR'")?.d ?? null, null, market.fx.perUsd('KHR') ? `${market.fx.perUsd('KHR').toLocaleString('en-US')} riel per dollar` : 'Not collected yet'),
       ],
     };

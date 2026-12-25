@@ -5,13 +5,14 @@ const MEF = 'https://data.mef.gov.kh/api/v1/realtime-api';
 const BINANCE = 'https://data-api.binance.vision/api/v3';
 
 export function createHttpClient(fetchImpl = fetch) {
-  return async function request(url, { json = true, timeout = 20_000 } = {}) {
-    const response = await fetchImpl(url, { headers: { 'User-Agent': USER_AGENT, Accept: '*/*' }, signal: AbortSignal.timeout(timeout) });
+  return async function request(url, { json = true, timeout = 20_000, agent = USER_AGENT } = {}) {
+    const response = await fetchImpl(url, { headers: { 'User-Agent': agent, Accept: '*/*' }, signal: AbortSignal.timeout(timeout) });
     if (!response.ok) {
       const error = new Error(`${new URL(url).host} answered ${response.status}`);
       error.status = response.status;
       throw error;
     }
+    if (json === 'bytes') return Buffer.from(await response.arrayBuffer());
     return json ? response.json() : response.text();
   };
 }
@@ -237,6 +238,13 @@ export function createFx({ db, request, timezone, log }) {
     }
   }
 
+  // Fetches older days only when they are missing, for views in another currency than the holdings.
+  async function cover(currency, from) {
+    if (currency === 'USD') return;
+    const first = db.get('SELECT MIN(date) AS date FROM fx_rates WHERE currency = ?', currency)?.date;
+    if (!first || (currency !== 'KHR' && first > from)) await ensure(currency, from);
+  }
+
   function perUsd(currency) {
     return db.get('SELECT per_usd FROM fx_rates WHERE currency = ? ORDER BY date DESC LIMIT 1', currency)?.per_usd ?? null;
   }
@@ -244,7 +252,13 @@ export function createFx({ db, request, timezone, log }) {
   // Dates before the first known rate use that first rate; returns null when a currency has no rate at all yet.
   function lookup(currency) {
     if (currency === 'USD') return () => 1;
-    const rows = db.all('SELECT date, per_usd FROM fx_rates WHERE currency = ? ORDER BY date', currency);
+    // KHR_EARLY holds the rates found in month-end prices; they only serve days before the official feed begins.
+    const rows = db.all(
+      `SELECT date, per_usd FROM fx_rates WHERE currency = ?1
+       UNION ALL SELECT date, per_usd FROM fx_rates WHERE currency = ?1 || '_EARLY' AND date < COALESCE((SELECT MIN(date) FROM fx_rates WHERE currency = ?1), '9999')
+       ORDER BY date`,
+      currency,
+    );
     if (!rows.length) return null;
     return (date) => {
       let low = 0;
@@ -258,5 +272,5 @@ export function createFx({ db, request, timezone, log }) {
     };
   }
 
-  return { ensure, lookup, perUsd };
+  return { ensure, cover, lookup, perUsd };
 }

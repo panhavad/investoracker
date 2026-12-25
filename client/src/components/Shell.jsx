@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
-  ArrowDownToLine, ArrowLeftRight, Clock3, DollarSign, Hourglass, KeyRound, LayoutDashboard, LogOut, Menu, Plus, Search, Settings, ShieldCheck,
+  ArrowDownToLine, ArrowLeftRight, Clock3, Coins, Hourglass, KeyRound, LayoutDashboard, LogOut, Menu, Plus, Search, Settings, ShieldCheck,
   CircleHelp, UserRound, Users, Wallet, X,
 } from 'lucide-react';
 import { api, post } from '../api.js';
@@ -203,7 +203,7 @@ export function Shell() {
 }
 
 function ActiveShell() {
-  const { user, setUser, currency, setCurrency, khrPerUsd, dataVersion } = useApp();
+  const { user, setUser, currency, setCurrency, dataVersion } = useApp();
   const portfolio = usePortfolio();
   const jobs = useJobs();
   const location = useLocation();
@@ -214,6 +214,7 @@ function ActiveShell() {
   const [touring, setTouring] = useState(!user.tourDone);
   const [pending, setPending] = useState(0);
   const holdings = portfolio.data?.holdings || [];
+  const currencies = portfolio.data?.currencies || ['USD'];
   const openTrade = (type, extra = {}) => setTrade({ type, ...extra });
 
   useEffect(() => {
@@ -255,7 +256,8 @@ function ActiveShell() {
           <h1>{title}</h1>
           <span className="spacer" />
           <button className="search" data-tour="search" onClick={() => setPalette(true)}><Search size={16} /><span>Search</span><kbd>Ctrl K</kbd></button>
-          <Segments label="Display currency" options={[{ value: 'USD', label: 'USD', icon: DollarSign }, ...(khrPerUsd ? [{ value: 'KHR', label: 'KHR' }] : [])]} value={currency} onChange={setCurrency} />
+          <Segments label="Display currency" options={currencies.map((value) => ({ value, label: value }))} value={currency} onChange={setCurrency} />
+          <label className="currency-select"><Coins size={16} aria-hidden="true" /><select aria-label="Display currency" value={currency} onChange={(event) => setCurrency(event.target.value)}>{currencies.map((value) => <option key={value}>{value}</option>)}</select></label>
           <ThemeButton />
           <UserMenu />
         </header>

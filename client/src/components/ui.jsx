@@ -10,6 +10,9 @@ export const PLATFORM = {
   fidelity: { name: 'Fidelity NetBenefits', short: 'Fidelity', icon: PiggyBank, tint: 'green', color: 'var(--green)' },
 };
 
+// Moomoo runs a separate service in each country; Tokyo shares are bought through Moomoo Japan.
+export const platformName = (row) => (row.platform === 'moomoo' && row.currency === 'JPY' ? 'Moomoo Japan' : PLATFORM[row.platform].short);
+
 export function Logo({ size = 30 }) {
   return (
     <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden="true">
@@ -44,7 +47,7 @@ export function Field({ label, icon: Icon, hint, error, action, as: Tag = 'input
 }
 
 // Always 24-hour with seconds, unlike the browser's own time field, which follows the language of the device.
-export function TimeField({ label = 'Time', value, onChange }) {
+export function TimeField({ label = 'Time', value, onChange, hint = '24-hour, with seconds' }) {
   const [text, setText] = useState(value);
   useEffect(() => setText(value), [value]);
   const valid = readTime(text);
@@ -69,7 +72,7 @@ export function TimeField({ label = 'Time', value, onChange }) {
         if (!readTime(text.replace(/:$/, ''))) event.preventDefault();
         else finish();
       }} inputMode="numeric" placeholder="14:30:05" maxLength={11} autoComplete="off" required
-      hint="24-hour, with seconds" error={text && !valid && !/^[\d:]{1,7}$/.test(text) ? 'Write the time like 14:30:05' : undefined}
+      hint={hint} error={text && !valid && !/^[\d:]{1,7}$/.test(text) ? 'Write the time like 14:30:05' : undefined}
     />
   );
 }
@@ -118,7 +121,7 @@ export function ThemeButton() {
     </button>
   );
 }
-export function Modal({ title, subtitle, onClose, children, wide }) {
+export function Modal({ title, subtitle, onClose, children, wide, large }) {
   const ref = useRef(null);
   const titleId = useId();
   useEffect(() => {
@@ -127,7 +130,7 @@ export function Modal({ title, subtitle, onClose, children, wide }) {
     return () => dialog.close();
   }, []);
   return (
-    <dialog ref={ref} className={wide ? 'modal wide' : 'modal'} aria-labelledby={titleId} onCancel={(event) => { event.preventDefault(); onClose(); }}>
+    <dialog ref={ref} className={large ? 'modal large' : wide ? 'modal wide' : 'modal'} aria-labelledby={titleId} onCancel={(event) => { event.preventDefault(); onClose(); }}>
       <header>
         <div><h2 id={titleId}>{title}</h2>{subtitle && <p>{subtitle}</p>}</div>
         <button className="icon-button" aria-label="Close" onClick={onClose}><X size={18} /></button>

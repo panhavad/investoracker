@@ -1,18 +1,12 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { CircleAlert, CircleCheck, RefreshCw, X } from 'lucide-react';
-import { api, onApiEvent } from './api.js';
+import { useOutletContext } from 'react-router-dom';
+import { api, chosenCurrency, onApiEvent } from './api.js';
 import { money } from './format.js';
 
 const Context = createContext(null);
 export const useApp = () => useContext(Context);
 
-const stored = (key, fallback) => {
-  try {
-    return localStorage.getItem(key) || fallback;
-  } catch {
-    return fallback;
-  }
-};
 const store = (key, value) => {
   try {
     localStorage.setItem(key, value);
@@ -29,8 +23,7 @@ export function AppProvider({ initial, children }) {
   const [toasts, setToasts] = useState([]);
   const [update, setUpdate] = useState(null);
   const [theme, setThemeState] = useState(document.documentElement.dataset.theme);
-  const [currency, setCurrencyState] = useState(stored('currency', 'USD'));
-  const [khrPerUsd, setKhrPerUsd] = useState(initial.portfolio?.khrPerUsd ?? null);
+  const [currency, setCurrencyState] = useState(chosenCurrency);
   const [dataVersion, setDataVersion] = useState(0);
   const nextToast = useRef(1);
 
@@ -92,17 +85,10 @@ export function AppProvider({ initial, children }) {
     setCurrencyState(value);
   }, []);
 
-  const value = useMemo(() => {
-    const shown = currency === 'KHR' && khrPerUsd ? 'KHR' : 'USD';
-    const rate = shown === 'KHR' ? khrPerUsd : 1;
-    return {
-      config, loadConfig, ...session, setUser, loadSession, toast, theme, setTheme,
-      currency: shown, setCurrency, khrPerUsd, setKhrPerUsd, firstPortfolio,
-      usd: (amount, options) => money(amount === null || amount === undefined ? amount : amount * rate, shown, options),
-      dataVersion, changed: () => setDataVersion((n) => n + 1),
-    };
-  }, [config, loadConfig, session, setUser, loadSession, toast, theme, setTheme, currency, setCurrency, khrPerUsd, dataVersion]);
-
+  const value = useMemo(() => ({
+    config, loadConfig, ...session, setUser, loadSession, toast, theme, setTheme, currency, setCurrency, firstPortfolio,
+    dataVersion, changed: () => setDataVersion((n) => n + 1),
+  }), [config, loadConfig, session, setUser, loadSession, toast, theme, setTheme, currency, setCurrency, dataVersion]);
   return (
     <Context.Provider value={value}>
       {children}
@@ -154,13 +140,15 @@ export function useLoad(label, loader, deps, initial = null) {
   return { ...state, reload };
 }
 
+// Writes an amount of the loaded portfolio in the currency those figures are in.
+export function useAmount() {
+  const currency = useOutletContext()?.portfolio.data?.currency || 'USD';
+  return (amount, options) => money(amount, currency, options);
+}
+
 export function usePortfolio() {
-  const { dataVersion, setKhrPerUsd, firstPortfolio } = useApp();
-  const result = useLoad('Loading your portfolio', async (report) => {
-    const data = await api('/portfolio/summary', { report });
-    setKhrPerUsd(data.khrPerUsd);
-    return data;
-  }, [dataVersion], firstPortfolio.current);
+  const { dataVersion, currency, firstPortfolio } = useApp();
+  const result = useLoad('Loading your portfolio', (report) => api(`/portfolio/summary?currency=${currency}`, { report }), [dataVersion, currency], firstPortfolio.current);
   // Used for the first view only, so it can never appear for someone who signs in later.
   useEffect(() => {
     firstPortfolio.current = null;

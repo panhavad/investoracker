@@ -2,7 +2,7 @@ import '@fontsource-variable/figtree';
 import './styles.css';
 import './screens.css';
 import { track } from '../../shared/progress.js';
-import { api } from './api.js';
+import { api, chosenCurrency } from './api.js';
 import { loadPart, partsFor } from './parts.js';
 
 // This file stays tiny so the percentage appears at once; everything else is loaded from here, side by side.
@@ -45,7 +45,7 @@ async function boot() {
           run: async (report) => {
             const { user } = await session.promise;
             const usable = inside && user?.status === 'active' && !user.expired && !user.mustChangePassword;
-            return usable ? api('/portfolio/summary', { report }) : null;
+            return usable ? api(`/portfolio/summary?currency=${chosenCurrency()}`, { report }) : null;
           },
         },
         ...partsFor(path).map(([name, label]) => ({ label, weight: 2, run: (report) => loadPart(name, report) })),

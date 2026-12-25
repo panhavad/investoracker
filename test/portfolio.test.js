@@ -1,6 +1,6 @@
 import test, { after, before, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { daysAgo, near, startApp, trade, TODAY } from './helpers.js';
+import { daysAgo, jpxFile, near, startApp, trade, TODAY } from './helpers.js';
 
 describe('Portfolio', () => {
   let app;
@@ -203,7 +203,7 @@ describe('Portfolio', () => {
     assert.ok(rising(steps), JSON.stringify(steps));
     assert.equal(steps[0].percent, 0);
     assert.equal(steps.at(-1).percent, 100);
-    assert.ok(steps.some((step) => /USD\/KHR exchange rates, \d+ of \d+/.test(step.label)));
+    assert.ok(steps.some((step) => /^Collecting (PPAP daily prices since|USD\/KHR exchange rates, \d+ of)/.test(step.label)));
     assert.ok(steps.some((step) => step.label.startsWith('Calculating')));
     assert.equal(end.status, 201);
     assert.equal((await user.get('/api/transactions')).data[0].id, end.body.id);
@@ -299,5 +299,139 @@ describe('Portfolio', () => {
     assert.ok(data.some((row) => row.symbol === 'NVDA'));
     assert.ok(data.every((row) => row.symbol === 'ABC' || /^nvidia/i.test(row.name)));
     assert.equal((await admin.post('/api/instruments/match', { symbols: 'ABC' })).status, 400);
+  });
+
+  test('Fees: a percentage is applied to the money and remembered as a percentage', async () => {
+    const user = await app.activeUser(admin, 'percent');
+    const id = app.instrument('csx', 'ABC');
+    const saved = await user.post('/api/transactions', trade(id, 'BUY', daysAgo(2), { quantity: 100, money: 1_000_000, feePercent: 0.4 }));
+    let [row] = (await user.get('/api/transactions')).data;
+    assert.deepEqual([row.fee, row.feePercent], [4000, 0.4]);
+    await user.put(`/api/transactions/${saved.data.id}`, trade(id, 'BUY', daysAgo(2), { quantity: 100, money: 1_000_000, fee: 2500 }));
+    [row] = (await user.get('/api/transactions')).data;
+    assert.deepEqual([row.fee, row.feePercent], [2500, null]);
+    assert.equal((await user.post('/api/transactions', trade(id, 'BUY', daysAgo(2), { quantity: 1, money: 100, feePercent: 101 }))).status, 400);
+  });
+});
+
+describe('Cambodian prices', () => {
+  test('Month-end history and today\'s price come from companiesmarketcap.com, exact closes from the official feed', async () => {
+    const app = await startApp();
+    try {
+      const admin = await app.signUp('owner');
+      const history = [[daysAgo(400), 8990, 4091], [daysAgo(370), 9500, 4061.37], [daysAgo(340), 9810, 4027]];
+      app.source.khr = (date) => (date < daysAgo(100) ? null : 4000);
+      app.source.site = { ABC: { usd: 2.5, history }, PWSA: { usd: 1.8, history }, GTI: { usd: 2, history }, FRESH: { usd: 1, history } };
+      app.source.csx = ['ABC 10,000', 'PWSA 6,000', 'GTI 8,000', 'JSL 2,000'].map((row) => ({ stock: row.split(' ')[0], close: row.split(' ')[1], created_at: `${daysAgo(9)}T17:30:00+07:00` }));
+      app.db.run("DELETE FROM prices WHERE series LIKE 'csx:%'");
+      app.db.run("DELETE FROM quotes WHERE series LIKE 'csx:%'");
+      const marketTime = Date.now;
+      Date.now = () => marketTime() + 11 * 60_000;
+      await app.market.refreshCsx();
+      const id = app.instrument('csx', 'ABC');
+      await admin.post('/api/transactions', trade(id, 'BUY', daysAgo(400), { quantity: 100, money: 900_000 }));
+      Date.now = marketTime;
+      const points = (await admin.get(`/api/portfolio/history?scope=instrument:${id}&range=ALL`)).data;
+      assert.equal(points[0].price, 8990, 'the exact riel close is recovered from dollars');
+      assert.ok(Math.abs(points[30].price - 9500) <= 30, `between two known rates: ${points[30].price}`);
+      assert.equal(points[60].price, 9810);
+      assert.ok(Math.abs(points[0].invested - 900_000 / 4091) < 0.01, 'days before the official rates use the rate of that month');
+      const close = (symbol, date) => app.db.get('SELECT close FROM prices WHERE series = ? AND date = ?', `csx:${symbol}`, date)?.close;
+      assert.equal(close('ABC', daysAgo(9)), 10_000, 'official closes stay exact');
+      const weekday = new Date(`${TODAY}T00:00:00Z`).getUTCDay() % 6 !== 0;
+      if (weekday) {
+        assert.equal(close('ABC', TODAY), 10_000, 'a price that did not move keeps its exact close');
+        assert.equal(close('PWSA', TODAY), 7200, 'a price that moved is converted');
+      }
+      assert.equal(close('JSL', daysAgo(9)), 2000, 'companies the site does not list still have the official feed');
+      assert.equal(app.db.get("SELECT name FROM instruments WHERE symbol = 'FRESH'").name, 'FRESH & Co');
+      const pages = () => app.source.calls.filter((url) => url.includes('companiesmarketcap.com')).length;
+      const before = pages();
+      for (let i = 0; i < 5; i++) await app.portfolio.refreshAll();
+      assert.ok(pages() - before <= 1, 'refreshing often does not load the site often');
+    } finally {
+      await app.close();
+    }
+  });
+
+  test('The official feed carries on alone when the site cannot be read', async () => {
+    const app = await startApp();
+    try {
+      const admin = await app.signUp('owner');
+      const id = app.instrument('csx', 'ABC');
+      await admin.post('/api/transactions', trade(id, 'BUY', daysAgo(2), { quantity: 1, money: 9000 }));
+      assert.equal((await admin.get('/api/portfolio/summary')).data.holdings[0].price, 10_000);
+      const feeds = (await admin.get('/api/admin/settings')).data.feeds;
+      assert.ok(feeds.find((feed) => feed.label.includes('companiesmarketcap')).error);
+      assert.equal(feeds.find((feed) => feed.label.includes('open data')).error, null);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe('Moomoo Japan', () => {
+  let app;
+  let user;
+  // The yen fell from 100 to 150 per dollar 20 days ago.
+  before(async () => {
+    app = await startApp();
+    app.source.fx = (currency, date) => (currency === 'JPY' ? (date < daysAgo(20) ? 100 : 150) : 8);
+    app.source.yahoo['7203.T'] = () => 3000;
+    app.source.yahoo.AAPL = () => 100;
+    user = await app.signUp('owner');
+  });
+  after(() => app.close());
+  const summary = async (currency = 'USD') => (await user.get(`/api/portfolio/summary?currency=${currency}`)).data;
+
+  test('Tokyo shares have their own list, taken from the official JPX file', async () => {
+    const rows = Array.from({ length: 1200 }, (_, i) => ['20261130', String(2000 + i), `COMPANY ${i} CO.,LTD.`, 'Prime Market (Domestic)']);
+    app.source.jpx = jpxFile([...rows, ['20261130', '130A', 'Veritas In Silico Inc.', 'Growth Market(Domestic)'], ['20261130', '1489', 'NEXT FUNDS High Dividend & More', 'ETFs/ ETNs'], ['20261130', '9999', 'HIDDEN', 'PRO Market']]);
+    await app.market.refreshCatalog({ force: true });
+    const list = async (query) => (await user.get(`/api/instruments?platform=moomoo&${query}`)).data.items;
+    const japan = await list('market=JP');
+    assert.equal(japan[0].symbol, '7203.T');
+    assert.ok(japan.every((item) => item.currency === 'JPY'));
+    assert.ok((await list('market=US')).every((item) => item.currency === 'USD'));
+    assert.deepEqual((await list('market=JP&q=130A')).map((item) => [item.symbol, item.name]), [['130A.T', 'Veritas In Silico Inc.']]);
+    assert.deepEqual((await list('market=JP&q=High+Dividend')).map((item) => [item.name, item.type]), [['NEXT FUNDS High Dividend & More', 'ETF']]);
+    assert.equal((await list('market=JP&q=2005'))[0].name, 'Company 5 Co.,Ltd.');
+    assert.equal((await list('market=JP&q=9999')).length, 0);
+    assert.equal((await user.get('/api/instruments?platform=csx&market=JP')).status, 400);
+  });
+
+  test('In yen, a fallen yen is profit on US shares and no change on Tokyo shares', async () => {
+    await user.post('/api/transactions', trade(app.instrument('moomoo', '7203.T'), 'BUY', daysAgo(30), { quantity: 100, money: 300_000 }));
+    await user.post('/api/transactions', trade(app.instrument('moomoo', 'AAPL'), 'BUY', daysAgo(30), { quantity: 10, money: 1000 }));
+    const of = (data, symbol) => data.holdings.find((row) => row.symbol === symbol);
+    const usd = await summary();
+    assert.deepEqual([of(usd, '7203.T').investedUsd, Math.round(of(usd, '7203.T').pnlUsd), of(usd, 'AAPL').pnlUsd], [3000, -1000, 0]);
+    const jpy = await summary('JPY');
+    assert.equal(jpy.currency, 'JPY');
+    assert.ok(jpy.currencies.includes('JPY'));
+    assert.deepEqual([of(jpy, '7203.T').investedUsd, Math.round(of(jpy, '7203.T').pnlUsd)], [300_000, 0]);
+    assert.deepEqual([Math.round(of(jpy, 'AAPL').investedUsd), Math.round(of(jpy, 'AAPL').pnlUsd)], [100_000, 50_000]);
+    const chart = (await user.get('/api/portfolio/history?scope=all&range=ALL&currency=JPY')).data;
+    assert.equal(chart.length, 31);
+    assert.deepEqual([Math.round(chart[0].pnl), Math.round(chart.at(-1).pnl)], [0, 50_000]);
+    const today = (await user.get('/api/portfolio/history?scope=platform:moomoo&range=1D&currency=JPY')).data;
+    assert.equal(Math.round(today.at(-1).pnl), 50_000);
+    assert.equal((await user.get('/api/portfolio/summary?currency=EUR')).status, 400);
+  });
+
+  test('US shares paid in yen are converted at the rate of that day and stay in yen when edited', async () => {
+    const id = app.instrument('moomoo', 'MSFT');
+    const saved = await user.post('/api/transactions', trade(id, 'BUY', daysAgo(30), { money: 50_000, paidIn: 'JPY', fee: 500 }));
+    let [row] = (await user.get(`/api/transactions?instrumentId=${id}`)).data;
+    assert.deepEqual([row.money, row.fee, row.quantity, row.paidCurrency, row.paidMoney, row.paidFee], [500, 5, 10, 'JPY', 50_000, 500]);
+    await user.put(`/api/transactions/${saved.data.id}`, trade(id, 'BUY', daysAgo(10), { quantity: 10, paidIn: 'JPY', feePercent: 0.1 }));
+    [row] = (await user.get(`/api/transactions?instrumentId=${id}`)).data;
+    assert.deepEqual([row.money, row.paidMoney, Math.round(row.paidFee), row.feePercent], [500, 75_000, 75, 0.1]);
+    await user.put(`/api/transactions/${saved.data.id}`, trade(id, 'BUY', daysAgo(10), { quantity: 10, money: 480 }));
+    [row] = (await user.get(`/api/transactions?instrumentId=${id}`)).data;
+    assert.deepEqual([row.money, row.paidCurrency, row.paidMoney], [480, null, null]);
+    const quote = (await user.get(`/api/instruments/${id}/quote?date=${daysAgo(10)}&time=10:00:00&at=${daysAgo(10)}T03:00:00.000Z&paidIn=JPY`)).data;
+    assert.deepEqual([quote.price, quote.paidRate], [50, 150]);
+    assert.equal((await user.post('/api/transactions', trade(id, 'BUY', daysAgo(5), { money: 5, paidIn: 'EUR' }))).status, 400);
   });
 });
