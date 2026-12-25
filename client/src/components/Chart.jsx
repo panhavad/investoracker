@@ -1,55 +1,39 @@
-import { useId, useMemo, useState } from 'react';
-import { Area, CartesianGrid, ComposedChart, Line, ReferenceDot, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { useMemo, useState } from 'react';
 import { ChartSpline, Scale, TrendingUp } from 'lucide-react';
 import { api } from '../api.js';
 import { useApp, useLoad } from '../state.jsx';
-import { clock, day, dayTime, monthYear, shortDay, tone } from '../format.js';
+import { day, tone } from '../format.js';
+import { thin } from '../thin.js';
+import { Loader, Loading, usePart } from './Loader.jsx';
 import { Empty, LoadError, Segments } from './ui.jsx';
 
 const RANGES = ['1D', '1W', '1M', '3M', '1Y', 'ALL'].map((value) => ({ value, label: value === 'ALL' ? 'All' : value }));
+const PERIODS = { '1D': 'today', '1W': 'the last week', '1M': 'the last month', '3M': 'the last 3 months', '1Y': 'the last year', ALL: 'every day since your first purchase' };
+const NO_TRADES = [];
 const MODES = [
   { value: 'pnl', label: 'Profit and loss', icon: TrendingUp },
   { value: 'value', label: 'Value vs money in', icon: Scale },
 ];
 
-function Tip({ active, payload, range, usd }) {
-  const point = active && payload?.[0]?.payload;
-  if (!point) return null;
-  return (
-    <div className="chart-tip">
-      <strong>{range === '1D' ? dayTime(point.t) : day(point.t)}</strong>
-      <dl>
-        <dt>Profit and loss</dt><dd className={tone(point.pnl)}>{usd(point.pnl, { sign: true })}</dd>
-        <dt>Value</dt><dd>{usd(point.value)}</dd>
-        <dt>Money in</dt><dd>{usd(point.invested)}</dd>
-        {point.withdrawn > 0 && <><dt>Withdrawn</dt><dd>{usd(point.withdrawn)}</dd></>}
-      </dl>
-    </div>
-  );
-}
-
-export function PnlChart({ scope = 'all', title = 'Profit and loss', trades = [], note }) {
+export function PnlChart({ scope = 'all', title = 'Profit and loss', trades = NO_TRADES, note, calculating }) {
   const { usd, dataVersion } = useApp();
   const [range, setRange] = useState('ALL');
   const [mode, setMode] = useState('pnl');
-  const gradient = useId().replace(/[^a-zA-Z0-9]/g, '');
-  const { data, error, reload } = useLoad(async () => ({ range, rows: await api(`/portfolio/history?scope=${scope}&range=${range}`) }), [scope, range, dataVersion]);
+  const part = usePart('canvas');
+  const Canvas = part.data?.Canvas;
+  const history = useLoad(`Loading profit and loss for ${PERIODS[range]}`, async (report) => ({ range, rows: await api(`/portfolio/history?scope=${scope}&range=${range}`, { report }) }), [scope, range, dataVersion]);
+  const { data, reload } = history;
+  const error = history.error || part.error;
+  const switching = data && data.range !== range && !history.error;
 
   const rows = useMemo(() => (data?.rows || []).map((row) => ({ ...row, net: row.invested - row.withdrawn })), [data]);
+  const drawn = useMemo(() => thin(rows, trades.map((trade) => trade.date)), [rows, trades]);
   const shownRange = data?.range || range;
   const first = rows[0];
   const last = rows[rows.length - 1];
   const change = last ? last.pnl - (shownRange === 'ALL' ? 0 : first.pnl) : 0;
 
-  // The fill switches from green to red exactly where the line crosses zero.
-  const high = Math.max(0, ...rows.map((row) => row.pnl));
-  const low = Math.min(0, ...rows.map((row) => row.pnl));
-  const zero = high === low ? 1 : high / (high - low);
-  const span = rows.length > 1 && shownRange !== '1D' ? (new Date(last.t) - new Date(first.t)) / 86_400_000 : 0;
-  const tick = (value) => (shownRange === '1D' ? clock(value) : span > 200 ? monthYear(value) : shortDay(value));
-  const axis = { tickLine: false, axisLine: false, tick: { fill: 'var(--muted)', fontSize: 12 } };
   const markers = shownRange === '1D' ? [] : trades.filter((trade) => first && trade.date >= first.t);
-  const byDate = new Map(rows.map((row) => [row.t, row]));
 
   return (
     <section className="card chart-card" data-tour="chart">
@@ -63,52 +47,21 @@ export function PnlChart({ scope = 'all', title = 'Profit and loss', trades = []
         <Segments label="Period" options={RANGES} value={range} onChange={setRange} />
       </header>
       <Segments label="Chart type" options={MODES} value={mode} onChange={setMode} />
-      {error && !data ? (
-        <LoadError error={error} retry={reload} />
-      ) : data && rows.length < 2 ? (
+      {error && !(data && Canvas) ? (
+        <LoadError error={error} retry={part.error ? () => location.reload() : reload} />
+      ) : !data || !Canvas ? (
+        <div className="chart waiting"><Loading of={[part, history]} /></div>
+      ) : rows.length < 2 && !switching ? (
         <Empty
           icon={ChartSpline}
-          title={rows.length ? 'The line starts with the next price' : 'No points yet'}
-          text={range === '1D' ? 'Today\'s chart fills in as prices are collected through the day.' : 'Record a purchase and the chart is drawn from that day to today.'}
+          title={calculating ? 'Calculating profit and loss' : rows.length ? 'The line starts with the next price' : 'No points yet'}
+          text={calculating ? calculating.label : range === '1D' ? 'Today\'s chart fills in as prices are collected through the day.' : 'Record a purchase and the chart is drawn from that day to today.'}
         />
       ) : (
-        <div className="chart" role="img" aria-label={last ? `${title}: ${usd(last.pnl, { sign: true })} on ${day(last.t)}` : title}>
+        <div className={`chart ${switching ? 'switching' : ''}`} role="img" aria-label={last ? `${title}: ${usd(last.pnl, { sign: true })} on ${day(last.t)}` : title}>
+          {switching && <Loader {...history.progress} />}
           {rows.length > 1 && (
-            <ResponsiveContainer width="100%" height="100%">
-              <ComposedChart data={rows} margin={{ top: 10, right: 6, bottom: 0, left: 0 }}>
-                <defs>
-                  <linearGradient id={`${gradient}fill`} x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0" stopColor="var(--up)" stopOpacity="0.28" />
-                    <stop offset={zero} stopColor="var(--up)" stopOpacity="0.03" />
-                    <stop offset={zero} stopColor="var(--down)" stopOpacity="0.03" />
-                    <stop offset="1" stopColor="var(--down)" stopOpacity="0.28" />
-                  </linearGradient>
-                  <linearGradient id={`${gradient}line`} x1="0" y1="0" x2="0" y2="1">
-                    <stop offset={zero} stopColor="var(--up)" />
-                    <stop offset={zero} stopColor="var(--down)" />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid vertical={false} stroke="var(--line)" />
-                <XAxis dataKey="t" tickFormatter={tick} minTickGap={48} {...axis} />
-                <YAxis width={66} tickFormatter={(value) => usd(value, { compact: true })} domain={mode === 'pnl' ? ['auto', 'auto'] : [0, 'auto']} {...axis} />
-                <Tooltip content={<Tip range={shownRange} usd={usd} />} cursor={{ stroke: 'var(--muted)', strokeDasharray: '3 3' }} />
-                {mode === 'pnl' ? (
-                  <>
-                    <ReferenceLine y={0} stroke="var(--muted)" strokeOpacity={0.6} />
-                    <Area dataKey="pnl" type="linear" baseValue={0} stroke={high === low ? 'var(--muted)' : `url(#${gradient}line)`} strokeWidth={2.2} fill={`url(#${gradient}fill)`} isAnimationActive={false} />
-                  </>
-                ) : (
-                  <>
-                    <Area dataKey="value" type="linear" stroke="var(--accent)" strokeWidth={2.2} fill="var(--accent)" fillOpacity={0.1} isAnimationActive={false} />
-                    <Line dataKey="net" type="stepAfter" stroke="var(--purple)" strokeWidth={2} strokeDasharray="5 4" dot={false} isAnimationActive={false} />
-                  </>
-                )}
-                {markers.map((trade) => byDate.has(trade.date) && (
-                  <ReferenceDot key={trade.id} x={trade.date} y={byDate.get(trade.date)[mode === 'pnl' ? 'pnl' : 'value']} r={5}
-                    fill={trade.type === 'BUY' ? 'var(--blue)' : 'var(--amber)'} stroke="var(--surface)" strokeWidth={2} />
-                ))}
-              </ComposedChart>
-            </ResponsiveContainer>
+            <Canvas rows={drawn} mode={mode} range={shownRange} markers={markers} usd={usd} />
           )}
         </div>
       )}

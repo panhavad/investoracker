@@ -34,6 +34,7 @@ export function loadConfig(env = process.env, { dev = false } = {}) {
   return {
     dev,
     version: pkg.version,
+    releaseDate: pkg.releaseDate || null,
     buildId: dev ? 'dev' : readBuildId(),
     port: Number(env.PORT) || 80,
     dataDir,

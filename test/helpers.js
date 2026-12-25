@@ -29,6 +29,7 @@ export function fakeMarket() {
     if (url.host === 'oauth2.googleapis.com') return json(market.google || {}, market.google ? 200 : 400);
     if (market.down) throw new Error('network down');
     if (url.pathname.endsWith('/csx-summary')) return json({ data: market.csx });
+    if (url.pathname.endsWith('/exchange-rate') && market.khr(url.searchParams.get('date')) === null) return json({}, 404);
     if (url.pathname.endsWith('/exchange-rate')) return json({ data: { average: market.khr(url.searchParams.get('date')) } });
     if (url.pathname.includes('/finance/search')) {
       return json({ quotes: [{ symbol: '0700.HK', longname: 'Tencent Holdings Limited', quoteType: 'EQUITY', exchange: 'HKG' }, { symbol: 'EVIL', longname: 'Unsupported venue', quoteType: 'EQUITY', exchange: 'XXX' }] });
@@ -64,7 +65,7 @@ export function fakeMarket() {
 export async function startApp({ rateLimits = false, distDir = path.resolve('test/fixtures/dist'), config: overrides = {} } = {}) {
   const market = fakeMarket();
   const db = openDatabase(':memory:');
-  const config = { dev: false, version: '9.9.9', buildId: 'test-build', secret: 'test-secret-test-secret-test-secret', publicUrl: '', trustProxy: 0, timezone: 'Asia/Phnom_Penh', refreshMinutes: 5, rateLimits, ...overrides };
+  const config = { dev: false, version: '9.9.9', releaseDate: '2026-01-31', buildId: 'test-build', secret: 'test-secret-test-secret-test-secret', publicUrl: '', trustProxy: 0, timezone: 'Asia/Phnom_Penh', refreshMinutes: 5, rateLimits, ...overrides };
   const quiet = { warn() {}, error() {} };
   const created = createApp({ db, config, fetchImpl: market.fetch, log: quiet, distDir });
   created.serveClient();

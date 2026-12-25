@@ -1,41 +1,64 @@
-import { StrictMode } from 'react';
-import { createRoot } from 'react-dom/client';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import '@fontsource-variable/figtree';
 import './styles.css';
 import './screens.css';
-import { AppProvider, useApp } from './state.jsx';
-import { Shell } from './components/Shell.jsx';
-import { Auth, Landing } from './pages/Public.jsx';
-import { Holding, Holdings, Overview, Platform, Transactions } from './pages/Portfolio.jsx';
-import { Account, AdminLicenses, AdminSettings, AdminUsers } from './pages/Manage.jsx';
+import { track } from '../../shared/progress.js';
+import { api } from './api.js';
+import { loadPart, partsFor } from './parts.js';
 
-function AdminOnly({ children }) {
-  return useApp().user.role === 'admin' ? children : <Navigate to="/app" replace />;
+// This file stays tiny so the percentage appears at once; everything else is loaded from here, side by side.
+const at = (id) => document.getElementById(id);
+
+function show({ percent, label }) {
+  if (!at('boot-label')) return;
+  at('boot-label').textContent = label;
+  at('boot-percent').textContent = `${percent}%`;
+  at('boot-bar').style.width = `${percent}%`;
+  at('boot-label').parentElement.setAttribute('aria-valuenow', percent);
 }
 
-createRoot(document.getElementById('root')).render(
-  <StrictMode>
-    <BrowserRouter>
-      <AppProvider>
-        <Routes>
-          <Route path="/" element={<Landing />} />
-          <Route path="/login" element={<Auth mode="login" />} />
-          <Route path="/register" element={<Auth mode="register" />} />
-          <Route path="/app" element={<Shell />}>
-            <Route index element={<Overview />} />
-            <Route path="platform/:id" element={<Platform />} />
-            <Route path="holdings" element={<Holdings />} />
-            <Route path="holding/:id" element={<Holding />} />
-            <Route path="transactions" element={<Transactions />} />
-            <Route path="account" element={<Account />} />
-            <Route path="admin/users" element={<AdminOnly><AdminUsers /></AdminOnly>} />
-            <Route path="admin/licenses" element={<AdminOnly><AdminLicenses /></AdminOnly>} />
-            <Route path="admin/settings" element={<AdminOnly><AdminSettings /></AdminOnly>} />
-          </Route>
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
-      </AppProvider>
-    </BrowserRouter>
-  </StrictMode>,
-);
+async function boot() {
+  const path = location.pathname;
+  const session = Promise.withResolvers();
+  session.promise.catch(() => {});
+  const inside = path.startsWith('/app');
+  try {
+    const [app, config, me, portfolio] = await track(
+      [
+        { label: 'Loading the application', weight: 4, run: (report) => loadPart('app', report) },
+        { label: 'Loading server settings', run: (report) => api('/config', { report }) },
+        {
+          label: 'Checking your account',
+          run: async (report) => {
+            try {
+              const data = await api('/auth/me', { report });
+              session.resolve(data);
+              return data;
+            } catch (error) {
+              session.reject(error);
+              throw error;
+            }
+          },
+        },
+        {
+          label: 'Loading your portfolio',
+          weight: inside ? 2 : 0,
+          run: async (report) => {
+            const { user } = await session.promise;
+            const usable = inside && user?.status === 'active' && !user.expired && !user.mustChangePassword;
+            return usable ? api('/portfolio/summary', { report }) : null;
+          },
+        },
+        ...partsFor(path).map(([name, label]) => ({ label, weight: 2, run: (report) => loadPart(name, report) })),
+      ],
+      show,
+    );
+    app.start(at('root'), { config, session: { user: me.user || null, stage: me.stage || null }, portfolio });
+  } catch (error) {
+    if (!at('boot-label')) throw error;
+    const retry = Object.assign(document.createElement('button'), { className: 'button', textContent: 'Try again', onclick: () => location.reload() });
+    const message = Object.assign(document.createElement('p'), { textContent: error.code ? error.message : 'The application could not be downloaded. Check your connection and try again.' });
+    message.setAttribute('role', 'alert');
+    at('boot-label').closest('.loader').replaceWith(message, retry);
+  }
+}
+boot();

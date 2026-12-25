@@ -39,7 +39,7 @@ Every push to `main` runs the [Docker release](.github/workflows/docker-release.
 | Tag | Meaning |
 | --- | --- |
 | `latest` | Newest push to `main` |
-| `1.0.1` | Version in `package.json`; replaced when the same version is pushed again |
+| `1.2.1` | Version in `package.json`; replaced when the same version is pushed again |
 | `sha-abc1234` | One exact commit; use it to go back to an earlier build |
 
 `docker-compose.yml` still builds locally and does not use this package. Servers are never updated by the workflow. Images are built for `linux/amd64`.
@@ -83,7 +83,8 @@ flowchart LR
 | Folder | Contents |
 | --- | --- |
 | `server/` | API, accounts, profit engine, price collection, database migrations |
-| `client/` | React interface |
+| `client/` | React interface, split into parts that load when needed |
+| `shared/` | Progress calculation used by the server and the interface |
 | `test/` | Automated tests with simulated price sources |
 | `reports/` | Saved test reports and history |
 | `scripts/` | Test runner that writes the reports |
@@ -102,12 +103,14 @@ Known limits:
 - **CSX has no public price history.** Collection starts when the application is first run. Before that the chart holds the price you paid; add past prices by hand or import a CSV on the holding's page to fill the gap. The government feed can also lag several days, so each price shows its date.
 - Yahoo Finance is an unofficial source without a guarantee. If it fails, the last known prices stay in use, the failure is shown under Settings, and missing days are filled in later.
 - Employer-only funds without a public ticker (some 401(k) trusts) cannot be priced automatically and are not in the list.
+- The USD/KHR feed has no old rates (it appears to begin around 2025) and limits how often it can be called. Older days use the first known rate, and a long period is completed over several refreshes.
 - Dividends and staking rewards are not tracked.
 
 ## How profit is calculated
 
 `profit = value now + money withdrawn - money put in`
 
+- Every day since the purchase is stored. Charts longer than 600 days draw fewer points, keeping every high, low and trade day.
 - Fees are added to money put in, and taken off money withdrawn.
 - Average cost is used for what remains after a partial withdrawal.
 - Quantities bought before a share split are adjusted to today's shares.
@@ -122,22 +125,37 @@ sequenceDiagram
   actor U as User
   participant W as Browser
   participant A as API
-  participant M as Price collector
+  participant J as Background calculation
   participant D as Database
-  U->>W: Choose platform and investment
-  W->>A: Search the list
-  A-->>W: Matching stocks, funds or coins
-  U->>W: Date, time and money (or quantity)
+  alt From a photo
+    U->>W: Choose, drop or paste a photo
+    W->>W: Read the text on this device, find date, time, quantity, money and fee
+    W->>A: Only the possible symbols and names
+    A-->>W: Matching investments
+  else By hand
+    U->>W: Choose the investment, date, time (24-hour, with seconds) and money
+  end
   W->>A: Price at that moment?
-  A->>M: Look up, download if missing
-  M-->>W: Price, the other field is calculated
-  U->>W: Save
-  W->>A: Purchase
-  A->>M: Get daily closes, splits and exchange rates since that date
-  A->>D: Save purchase and one profit point per day
-  A-->>W: Chart from purchase date to today
+  A-->>W: Price, a missing amount or quantity is calculated
+  U->>W: Check and save
+  W->>A: Entry
+  A->>D: Check and save at once
+  A-->>W: Saved
+  A->>J: Start
+  J->>J: Collect daily prices, splits and exchange rates since that day
+  J->>D: One profit and loss point per day up to today
+  loop until finished
+    W->>A: How far?
+    A-->>W: Percentage and step, shown in a small panel
+  end
+  W->>W: Refresh figures and charts
 ```
 
+![Read from a photo](docs/screenshots/photo-filled.png)
+
+The photo reader understands printed English text: order details and confirmations showing one trade. Photos never leave the device. It only fills in what it finds, points out what is missing or does not add up, and the user confirms before saving. Khmer text is not recognized.
+
+![Background calculation](docs/screenshots/background.png)
 ### Withdraw money
 
 ```mermaid
@@ -217,6 +235,30 @@ flowchart LR
   S -- pass --> R[(ghcr.io package:<br/>latest, version, commit)]
 ```
 
+### Loading with a percentage
+
+```mermaid
+sequenceDiagram
+  participant P as Small start page
+  participant A as Server
+  participant S as Price sources
+  P->>A: Application, page, settings, account, portfolio (side by side)
+  A-->>P: Files and data, counted as they arrive
+  Note over P: 45% Loading the application
+  P->>P: Page opens, the chart part loads on its own
+  P->>A: Slow action, for example save a purchase
+  loop every finished step
+    A->>S: Next price or exchange rate
+    A-->>P: Event: percentage and name of the step
+    Note over P: 60% Collecting USD/KHR exchange rates, 4 of 20
+  end
+  A-->>P: Final event: status and result
+```
+
+Percentages count finished work, never time. Clients that do not ask for progress receive plain JSON as before.
+
+![Saving a purchase](docs/screenshots/loading-purchase.png)
+
 ### Updates without stale pages
 
 ```mermaid
@@ -232,7 +274,7 @@ sequenceDiagram
   end
 ```
 
-The page itself is never cached, and script and style file names change with every build.
+The page itself is never cached, and script and style file names change with every build. If an open tab needs a part that the update removed, it reloads itself once.
 
 ## Google sign-in
 
@@ -254,16 +296,17 @@ Run `npm test` whenever a feature is added, changed or removed. Every run is add
 ### Summary
 
 <!-- test-summary:start -->
-Full suite: **PASSED**, 48 of 48 passed on 2026-12-25 08:06 UTC (version 1.0.1).
+Full suite: **PASSED**, 65 of 65 passed on 2026-12-25 10:36 UTC (version 1.2.1).
 
 | Area | Passed | Failed |
 | --- | ---: | ---: |
 | accounts.test.js | 11 | 0 |
 | engine.test.js | 10 | 0 |
-| portfolio.test.js | 9 | 0 |
+| photo.test.js | 9 | 0 |
+| portfolio.test.js | 17 | 0 |
 | security.test.js | 18 | 0 |
 <!-- test-summary:end -->
 
 <!-- security-summary:start -->
-Security suite: **PASSED**, 18 of 18 passed on 2026-12-25 07:57 UTC (version 1.0.0). Dependency audit (npm audit, all packages): 0 critical, 0 high, 0 moderate, 0 low.
+Security suite: **PASSED**, 18 of 18 passed on 2026-12-25 10:37 UTC (version 1.2.1). Dependency audit (npm audit, all packages): 0 critical, 0 high, 0 moderate, 0 low.
 <!-- security-summary:end -->

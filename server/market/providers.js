@@ -102,8 +102,8 @@ export function binance(request) {
     },
 
     async priceAt(symbol, when) {
-      const start = Math.floor(when / 60_000) * 60_000;
-      const [bar] = await request(`${BINANCE}/klines?symbol=${encodeURIComponent(symbol)}&interval=1m&startTime=${start}&limit=1`);
+      const start = Math.floor(when / 1000) * 1000;
+      const [bar] = await request(`${BINANCE}/klines?symbol=${encodeURIComponent(symbol)}&interval=1s&startTime=${start}&limit=1`);
       if (!bar || bar[0] - start > 3_600_000) return null;
       return { price: Number(bar[4]), asOf: new Date(bar[0]).toISOString() };
     },
@@ -178,7 +178,11 @@ export function parseSymbolFile(content) {
   return rows;
 }
 
-// USD/KHR is sampled weekly from the National Bank of Cambodia feed: it moves slowly and the feed serves one day per call.
+const RATES_PER_PASS = 20;
+
+// USD/KHR is sampled weekly from the National Bank of Cambodia feed. The feed serves one day per call, limits how often it
+// may be called and has no old rates, so a pass asks for a few days only (spread over the whole period first) and the
+// scheduled refresh completes the rest. Days before the feed begins use the first known rate.
 export function createFx({ db, request, timezone, log }) {
   const mef = cambodia(request);
   const quotes = yahoo(request);
@@ -187,17 +191,41 @@ export function createFx({ db, request, timezone, log }) {
   const nearby = (currency, date, days) =>
     db.get('SELECT 1 FROM fx_rates WHERE currency = ? AND date BETWEEN ? AND ?', currency, addDays(date, -days), date);
 
-  async function ensure(currency, from) {
+  async function collectKhr(from, today, report) {
+    let begins = db.get("SELECT value FROM settings WHERE key = 'fx_khr_begins'")?.value ?? '';
+    const weeks = [];
+    for (let date = from, index = 0; date < today; date = addDays(date, 7), index += 1) {
+      if (date >= begins && !nearby('KHR', date, index ? 6 : 0)) weeks.push({ date, order: index % 4 ? 1 : 0 });
+    }
+    const dates = [today, ...weeks.sort((a, b) => a.order - b.order).map((week) => week.date)].slice(0, RATES_PER_PASS);
+    let done = 0;
+    let limited = false;
+    await pool(dates, 3, async (date) => {
+      if (limited) return;
+      if (date >= begins) {
+        try {
+          const value = await mef.rate(date);
+          if (value) save('KHR', date, value);
+        } catch (error) {
+          if (error.status === 429) limited = true;
+          else if (error.status !== 404) throw error;
+          else if (date < addDays(today, -30) && !db.get("SELECT 1 FROM fx_rates WHERE currency = 'KHR' AND date < ?", date)) {
+            begins = begins > date ? begins : addDays(date, 1);
+            db.run("INSERT INTO settings (key, value) VALUES ('fx_khr_begins', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", begins);
+          }
+        }
+      }
+      done += 1;
+      report(done / dates.length, `Collecting USD/KHR exchange rates, ${done} of ${dates.length}`);
+    });
+  }
+
+  async function ensure(currency, from, report = () => {}) {
     if (currency === 'USD') return;
     const today = dateIn(timezone);
     try {
       if (currency === 'KHR') {
-        const wanted = new Set([from, today]);
-        for (let date = from; date < today; date = addDays(date, 7)) if (!nearby('KHR', date, 7)) wanted.add(date);
-        await pool([...wanted].filter((date) => date === today || !nearby('KHR', date, 0)), 4, async (date) => {
-          const value = await mef.rate(date);
-          if (value) save('KHR', date, value);
-        });
+        await collectKhr(from, today, report);
       } else {
         const first = db.get('SELECT MIN(date) AS first, MAX(date) AS last FROM fx_rates WHERE currency = ?', currency);
         const start = !first.first || first.first > from ? addDays(from, -7) : addDays(first.last, -3);

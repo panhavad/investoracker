@@ -177,5 +177,6 @@ describe('Updates and caching', () => {
     assert.equal(version.headers.get('x-app-build'), 'test-build');
     assert.equal(version.headers.get('cache-control'), 'no-store');
     assert.equal(version.data.version, '9.9.9');
+    assert.equal((await visitor.get('/api/config')).data.releaseDate, '2026-01-31');
   });
 });

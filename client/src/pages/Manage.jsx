@@ -7,8 +7,8 @@ import {
 import { api, patch, post, put, remove } from '../api.js';
 import { useApp, useLoad } from '../state.jsx';
 import { ago, day, dayTime, plural } from '../format.js';
-import { Button, Confirm, CopyButton, Empty, Field, FormError, LoadError, Modal, PasswordField, Segments, Toggle, useAction } from '../components/ui.jsx';
-import { GoogleMark } from './Public.jsx';
+import { Button, Confirm, CopyButton, Empty, Field, FormError, GoogleMark, LoadError, Modal, PasswordField, Segments, Toggle, useAction } from '../components/ui.jsx';
+import { Loader, Loading } from '../components/Loader.jsx';
 
 const UNITS = [['day', 'days'], ['week', 'weeks'], ['month', 'months'], ['year', 'years']];
 const duration = (amount, unit) => `${amount} ${unit}${amount === 1 ? '' : 's'}`;
@@ -37,12 +37,12 @@ function TemporaryPassword({ value, onChange }) {
 }
 
 function AddUser({ onClose, onDone }) {
-  const { busy, error, run } = useAction();
+  const { busy, error, progress, run } = useAction();
   const [form, setForm] = useState({ name: '', email: '', password: suggestPassword(), role: 'user', expires: '' });
   const set = (key) => (event) => setForm({ ...form, [key]: event.target.value });
   return (
     <Modal title="Add a user" subtitle="Users you add are approved straight away" onClose={onClose}>
-      <form onSubmit={(event) => { event.preventDefault(); run(async () => { await post('/admin/users', { ...form, expiresAt: endOfDay(form.expires) }); onDone(`${form.name} was added`); }); }}>
+      <form onSubmit={(event) => { event.preventDefault(); run(async (report) => { await post('/admin/users', { ...form, expiresAt: endOfDay(form.expires) }, report); onDone(`${form.name} was added`); }); }}>
         <div className="modal-body">
           <Field label="Name" icon={UserRound} value={form.name} onChange={set('name')} maxLength={80} required autoFocus />
           <Field label="Email" icon={Mail} type="email" value={form.email} onChange={set('email')} required />
@@ -53,7 +53,7 @@ function AddUser({ onClose, onDone }) {
           </div>
           <FormError error={error} />
         </div>
-        <footer><Button type="submit" kind="primary" icon={UserPlus} busy={busy}>Add user</Button></footer>
+        <footer><Button type="submit" kind="primary" icon={UserPlus} busy={busy} progress={progress}>Add user</Button></footer>
       </form>
     </Modal>
   );
@@ -67,7 +67,7 @@ const dateInput = (iso) => {
 };
 
 function ManageUser({ user, onClose, onDone }) {
-  const { busy, error, run } = useAction();
+  const { busy, error, progress, run } = useAction();
   const [tab, setTab] = useState('access');
   const [name, setName] = useState(user.name);
   const [role, setRole] = useState(user.role);
@@ -76,8 +76,8 @@ function ManageUser({ user, onClose, onDone }) {
   const [password, setPassword] = useState(suggestPassword);
   const submit = (job, message) => (event) => {
     event.preventDefault();
-    run(async () => {
-      await job();
+    run(async (report) => {
+      await job(report);
       onDone(message);
     });
   };
@@ -87,7 +87,7 @@ function ManageUser({ user, onClose, onDone }) {
         <Segments label="Section" value={tab} onChange={setTab} options={[{ value: 'access', label: 'Access', icon: UserRoundCog }, ...(user.role === 'user' ? [{ value: 'renew', label: 'Renew', icon: CalendarPlus }] : []), { value: 'password', label: 'Password', icon: KeyRound }]} />
       </div>
       {tab === 'access' && (
-        <form onSubmit={submit(() => patch(`/admin/users/${user.id}`, { name, role, expiresAt: expires === dateInput(user.expiresAt) ? user.expiresAt : endOfDay(expires) }), 'User updated')}>
+        <form onSubmit={submit((report) => patch(`/admin/users/${user.id}`, { name, role, expiresAt: expires === dateInput(user.expiresAt) ? user.expiresAt : endOfDay(expires) }, report), 'User updated')}>
           <div className="modal-body">
             <Field label="Name" icon={UserRound} value={name} onChange={(event) => setName(event.target.value)} maxLength={80} required />
             <Field as="select" label="Role" icon={UserRoundCog} value={role} onChange={(event) => setRole(event.target.value)}><option value="user">User</option><option value="admin">Administrator</option></Field>
@@ -96,29 +96,29 @@ function ManageUser({ user, onClose, onDone }) {
               action={expires && role !== 'admin' && <button type="button" className="link" onClick={() => setExpires('')}>Never expires</button>} />
             <FormError error={error} />
           </div>
-          <footer><Button type="submit" kind="primary" icon={Save} busy={busy}>Save</Button></footer>
+          <footer><Button type="submit" kind="primary" icon={Save} busy={busy} progress={progress}>Save</Button></footer>
         </form>
       )}
       {tab === 'renew' && (
-        <form onSubmit={submit(() => post(`/admin/users/${user.id}/renew`, { amount: Number(period.amount), unit: period.unit }), `${user.name} was renewed`)}>
+        <form onSubmit={submit((report) => post(`/admin/users/${user.id}/renew`, { amount: Number(period.amount), unit: period.unit }, report), `${user.name} was renewed`)}>
           <div className="modal-body">
             <p>{user.expiresAt ? `${user.expired ? 'Expired' : 'Expires'} on ${day(user.expiresAt)}. The time is added from ${user.expired ? 'today' : 'that date'}.` : 'This account never expires. Renewing gives it an end date, counted from today.'}</p>
             <DurationFields value={period} onChange={setPeriod} />
             <FormError error={error} />
           </div>
-          <footer><Button type="submit" kind="primary" icon={CalendarPlus} busy={busy}>Renew without a key</Button></footer>
+          <footer><Button type="submit" kind="primary" icon={CalendarPlus} busy={busy} progress={progress}>Renew without a key</Button></footer>
         </form>
       )}
       {tab === 'password' && (
-        <form onSubmit={submit(() => post(`/admin/users/${user.id}/reset-password`, { password }), `Password of ${user.name} was reset`)}>
+        <form onSubmit={submit((report) => post(`/admin/users/${user.id}/reset-password`, { password }, report), `Password of ${user.name} was reset`)}>
           <div className="modal-body">
             <p>Resetting signs {user.name} out everywhere.</p>
             <TemporaryPassword value={password} onChange={setPassword} />
             <FormError error={error} />
           </div>
           <footer>
-            {user.twoFactor && <Button icon={ShieldOff} busy={busy} onClick={submit(() => post(`/admin/users/${user.id}/reset-2fa`), 'Two-factor authentication was turned off for this user')}>Turn off two-factor</Button>}
-            <Button type="submit" kind="primary" icon={RotateCcw} busy={busy}>Reset password</Button>
+            {user.twoFactor && <Button icon={ShieldOff} busy={busy} progress={progress} onClick={submit((report) => post(`/admin/users/${user.id}/reset-2fa`, {}, report), 'Two-factor authentication was turned off for this user')}>Turn off two-factor</Button>}
+            <Button type="submit" kind="primary" icon={RotateCcw} busy={busy} progress={progress}>Reset password</Button>
           </footer>
         </form>
       )}
@@ -134,7 +134,10 @@ function UserState({ user }) {
 
 export function AdminUsers() {
   const { user: me, toast, changed } = useApp();
-  const { data, error, reload } = useLoad(() => api('/admin/users'), []);
+  const users = useLoad('Loading user accounts', (report) => api('/admin/users', { report }), []);
+  const { data, error, reload } = users;
+  const approval = useAction();
+  const [approving, setApproving] = useState(null);
   const [adding, setAdding] = useState(false);
   const [managing, setManaging] = useState(null);
   const [removing, setRemoving] = useState(null);
@@ -145,27 +148,29 @@ export function AdminUsers() {
     changed();
     reload();
   };
-  const approve = async (user) => {
-    try {
-      await patch(`/admin/users/${user.id}`, { status: 'active' });
-      done(`${user.name} can now use the application`);
-    } catch (problem) {
-      toast(problem.message, 'error');
-    }
-  };
-  if (error && !data) return <LoadError error={error} retry={reload} />;
+  const approve = (user) => {
+    setApproving(user.id);
+    approval.run(async (report) => {
+      try {
+        await patch(`/admin/users/${user.id}`, { status: 'active' }, report);
+        done(`${user.name} can now use the application`);
+      } catch (problem) {
+        toast(problem.message, 'error');
+      }
+    });
+  };  if (error && !data) return <LoadError error={error} retry={reload} />;
   return (
     <>
       <div className="page-head">
-        <div><h2>Users</h2><p>{data ? `${plural(data.length, 'account')}, ${data.filter((user) => user.status === 'pending').length} waiting for approval` : 'Loading'}</p></div>
+        <div><h2>Users</h2><p>{data ? `${plural(data.length, 'account')}, ${data.filter((user) => user.status === 'pending').length} waiting for approval` : 'Accounts on this server'}</p></div>
         <div className="actions"><Button kind="primary" icon={UserPlus} onClick={() => setAdding(true)}>Add user</Button></div>
       </div>
       <section className="card flush">
-        <div className="table-wrap">
+        {!data ? <Loading of={[users]} skeleton="rows" /> : <div className="table-wrap">
           <table>
             <thead><tr><th>User</th><th>Role</th><th>Status</th><th>Expires</th><th>Two-factor</th><th>Last sign-in</th><th aria-label="Actions" /></tr></thead>
             <tbody>
-              {data?.map((user) => (
+              {data.map((user) => (
                 <tr key={user.id}>
                   <td><div className="asset"><span className="avatar">{user.name.slice(0, 1).toUpperCase()}</span><div><b>{user.name}{user.id === me.id && ' (you)'}</b><small>{user.email}</small></div></div></td>
                   <td data-label="Role">{user.role === 'admin' ? 'Administrator' : 'User'}</td>
@@ -176,7 +181,7 @@ export function AdminUsers() {
                   <td className="actions">
                     {user.id !== me.id && (
                       <>
-                        {user.status === 'pending' && <Button kind="primary small" icon={UserCheck} onClick={() => approve(user)}>Approve</Button>}
+                        {user.status === 'pending' && <Button kind="primary small" icon={UserCheck} busy={approval.busy && approving === user.id} progress={approval.progress} onClick={() => approve(user)}>Approve</Button>}
                         <button className="icon-button small" title="Manage" aria-label={`Manage ${user.name}`} onClick={() => setManaging(user)}><Pencil size={15} /></button>
                         <button className="icon-button small" title="Remove" aria-label={`Remove ${user.name}`} onClick={() => setRemoving(user)}><Trash2 size={15} /></button>
                       </>
@@ -186,30 +191,30 @@ export function AdminUsers() {
               ))}
             </tbody>
           </table>
-        </div>
+        </div>}
       </section>
       {adding && <AddUser onClose={() => setAdding(false)} onDone={done} />}
       {managing && <ManageUser user={managing} onClose={() => setManaging(null)} onDone={done} />}
-      {removing && <Confirm title={`Remove ${removing.name}?`} message="The account and all of its transactions and history are deleted. This cannot be undone." action="Remove user" icon={Trash2} onClose={() => setRemoving(null)} onConfirm={async () => { await remove(`/admin/users/${removing.id}`); done(`${removing.name} was removed`); }} />}
+      {removing && <Confirm title={`Remove ${removing.name}?`} message="The account and all of its transactions and history are deleted. This cannot be undone." action="Remove user" icon={Trash2} onClose={() => setRemoving(null)} onConfirm={async (report) => { await remove(`/admin/users/${removing.id}`, report); done(`${removing.name} was removed`); }} />}
     </>
   );
 }
 
 function CreateLicenses({ onClose, onDone }) {
-  const { busy, error, run } = useAction();
+  const { busy, error, progress, run } = useAction();
   const [period, setPeriod] = useState({ amount: 1, unit: 'year' });
   const [count, setCount] = useState(1);
   const [note, setNote] = useState('');
   return (
     <Modal title="Generate license keys" subtitle="Each key works once and adds this much time to an account" onClose={onClose}>
-      <form onSubmit={(event) => { event.preventDefault(); run(async () => onDone(await post('/admin/licenses', { amount: Number(period.amount), unit: period.unit, count: Number(count), note }))); }}>
+      <form onSubmit={(event) => { event.preventDefault(); run(async (report) => onDone(await post('/admin/licenses', { amount: Number(period.amount), unit: period.unit, count: Number(count), note }, report))); }}>
         <div className="modal-body">
           <DurationFields value={period} onChange={setPeriod} />
           <Field label="How many keys" icon={Ticket} type="number" min="1" max="100" value={count} onChange={(event) => setCount(event.target.value)} required />
           <Field label="Note (optional)" icon={NotebookPen} value={note} onChange={(event) => setNote(event.target.value)} maxLength={120} placeholder="Who it is for" />
           <FormError error={error} />
         </div>
-        <footer><Button type="submit" kind="primary" icon={KeyRound} busy={busy}>Generate</Button></footer>
+        <footer><Button type="submit" kind="primary" icon={KeyRound} busy={busy} progress={progress}>Generate</Button></footer>
       </form>
     </Modal>
   );
@@ -217,7 +222,8 @@ function CreateLicenses({ onClose, onDone }) {
 
 export function AdminLicenses() {
   const { toast } = useApp();
-  const { data, error, reload } = useLoad(() => api('/admin/licenses'), []);
+  const licenses = useLoad('Loading license keys', (report) => api('/admin/licenses', { report }), []);
+  const { data, error, reload } = licenses;
   const [creating, setCreating] = useState(false);
   const [revoking, setRevoking] = useState(null);
   const states = { available: ['green', CircleCheck, 'Available'], used: ['blue', UserCheck, 'Used'], revoked: ['red', Ban, 'Revoked'] };
@@ -229,7 +235,7 @@ export function AdminLicenses() {
         <div className="actions"><Button kind="primary" icon={Plus} onClick={() => setCreating(true)}>Generate keys</Button></div>
       </div>
       <section className="card flush">
-        {data?.length ? (
+        {!data ? <Loading of={[licenses]} skeleton="rows" /> : data.length ? (
           <div className="table-wrap">
             <table>
               <thead><tr><th>Key</th><th>Adds</th><th>Status</th><th>Used by</th><th>Created</th><th>Note</th><th aria-label="Actions" /></tr></thead>
@@ -251,17 +257,18 @@ export function AdminLicenses() {
               </tbody>
             </table>
           </div>
-        ) : data && <Empty icon={KeyRound} title="No license keys yet" text="Generate a key with the duration you want, then send it to the user."><Button kind="primary" icon={Plus} onClick={() => setCreating(true)}>Generate keys</Button></Empty>}
+        ) : <Empty icon={KeyRound} title="No license keys yet" text="Generate a key with the duration you want, then send it to the user."><Button kind="primary" icon={Plus} onClick={() => setCreating(true)}>Generate keys</Button></Empty>}
       </section>
       {creating && <CreateLicenses onClose={() => setCreating(false)} onDone={(created) => { setCreating(false); toast(`${plural(created.length, 'key')} generated`); reload(); }} />}
-      {revoking && <Confirm title="Revoke this key?" message={`${revoking.key} will stop working. Accounts already renewed are not affected.`} action="Revoke key" icon={Ban} onClose={() => setRevoking(null)} onConfirm={async () => { await post(`/admin/licenses/${revoking.id}/revoke`); toast('Key revoked'); reload(); }} />}
+      {revoking && <Confirm title="Revoke this key?" message={`${revoking.key} will stop working. Accounts already renewed are not affected.`} action="Revoke key" icon={Ban} onClose={() => setRevoking(null)} onConfirm={async (report) => { await post(`/admin/licenses/${revoking.id}/revoke`, {}, report); toast('Key revoked'); reload(); }} />}
     </>
   );
 }
 
 export function AdminSettings() {
   const { toast, loadConfig, config } = useApp();
-  const { data, error, reload } = useLoad(() => api('/admin/settings'), []);
+  const settings = useLoad('Loading server settings', (report) => api('/admin/settings', { report }), []);
+  const { data, error, reload } = settings;
   const google = useAction();
   const landing = useAction();
   const feeds = useAction();
@@ -271,9 +278,9 @@ export function AdminSettings() {
     if (data) setClientId(data.googleClientId);
   }, [data?.googleClientId]);
   if (error && !data) return <LoadError error={error} retry={reload} />;
-  if (!data) return <p className="quiet">Loading</p>;
-  const save = async (body, message) => {
-    await put('/admin/settings', body);
+  if (!data) return <Loading of={[settings]} skeleton="page" />;
+  const save = async (body, message, report) => {
+    await put('/admin/settings', body, (fraction) => report(fraction * 0.7));
     await Promise.all([reload(), loadConfig()]);
     toast(message);
   };
@@ -284,10 +291,11 @@ export function AdminSettings() {
         <section className="card">
           <header className="card-head"><div><h2>Landing page</h2><p>What visitors see before they sign in</p></div></header>
           <Toggle icon={LayoutTemplate} label="Show the landing page" hint={data.landingEnabled ? 'Visitors see the introduction first' : 'Visitors go straight to the sign-in page'} checked={data.landingEnabled} disabled={landing.busy}
-            onChange={(on) => landing.run(() => save({ landingEnabled: on }, on ? 'Landing page is on' : 'Landing page is off'))} />
+            onChange={(on) => landing.run((report) => save({ landingEnabled: on }, on ? 'Landing page is on' : 'Landing page is off', report))} />
+          {landing.busy && <Loader percent={landing.progress.percent} label="Saving the landing page setting" />}
           <FormError error={landing.error} />
         </section>
-        <form className="card" onSubmit={(event) => { event.preventDefault(); google.run(async () => { await save({ googleClientId: clientId, googleClientSecret: secret || undefined }, clientId ? 'Google sign-in saved' : 'Google sign-in removed'); setSecret(''); }); }}>
+        <form className="card" onSubmit={(event) => { event.preventDefault(); google.run(async (report) => { await save({ googleClientId: clientId, googleClientSecret: secret || undefined }, clientId ? 'Google sign-in saved' : 'Google sign-in removed', report); setSecret(''); }); }}>
           <header className="card-head">
             <div><h2>Google sign-in</h2><p>Create an OAuth client of type "Web application" in Google Cloud Console, then paste its details here</p></div>
             <span className={`pill ${config.googleEnabled ? 'green' : 'grey'}`}>{config.googleEnabled ? <CircleCheck size={13} /> : <Ban size={13} />}{config.googleEnabled ? 'On' : 'Off'}</span>
@@ -296,11 +304,12 @@ export function AdminSettings() {
           <Field label="Client ID" icon={Fingerprint} value={clientId} onChange={(event) => setClientId(event.target.value)} placeholder="000000000000-example.apps.googleusercontent.com" autoComplete="off" spellCheck="false" hint="Clear this and save to turn Google sign-in off" />
           <PasswordField label="Client secret" icon={KeyRound} value={secret} onChange={(event) => setSecret(event.target.value)} placeholder={data.googleSecretSet ? 'Saved. Type to replace it.' : ''} autoComplete="new-password" hint="Stored encrypted and never shown again" />
           <FormError error={google.error} />
-          <Button type="submit" kind="primary" icon={Save} busy={google.busy}>Save Google settings</Button>
+          <Button type="submit" kind="primary" icon={Save} busy={google.busy} progress={google.progress}>Save Google settings</Button>
         </form>
         <section className="card">
           <header className="card-head"><div><h2>Price sources</h2><p>Collected every {data.refreshMinutes} minutes</p></div>
-            <Button icon={RefreshCw} busy={feeds.busy} onClick={() => feeds.run(async () => { await post('/admin/feeds/refresh'); await reload(); toast('All sources were read again'); })}>Collect now</Button></header>
+            <Button icon={RefreshCw} busy={feeds.busy} progress={feeds.progress} onClick={() => feeds.run(async (report) => { await post('/admin/feeds/refresh', {}, report); await reload(); toast('All sources were read again'); })}>Collect now</Button></header>
+          {feeds.busy && <Loader percent={feeds.progress.percent} label={feeds.progress.label || 'Contacting the price sources'} />}
           <ul className="feeds">
             {data.feeds.map((feed) => (
               <li key={feed.label}>
@@ -319,7 +328,7 @@ export function AdminSettings() {
 
 function TwoFactor() {
   const { user, setUser, toast } = useApp();
-  const { busy, error, run, clear } = useAction();
+  const { busy, error, progress, run, clear } = useAction();
   const [setup, setSetup] = useState(null);
   const [codes, setCodes] = useState(null);
   const [disabling, setDisabling] = useState(false);
@@ -340,16 +349,16 @@ function TwoFactor() {
       {!setup && <FormError error={error} />}
       {user.twoFactor
         ? <Button icon={ShieldOff} onClick={() => setDisabling(true)}>Turn off</Button>
-        : <Button kind="primary" icon={Smartphone} busy={busy} onClick={() => run(async () => setSetup(await post('/auth/2fa/setup')))}>Set up an authenticator app</Button>}
+        : <Button kind="primary" icon={Smartphone} busy={busy} progress={progress} onClick={() => run(async (report) => setSetup(await post('/auth/2fa/setup', {}, report)))}>Set up an authenticator app</Button>}
       {setup && !codes && (
         <Modal title="Connect your authenticator app" subtitle="Google Authenticator, Microsoft Authenticator, Authy and similar apps work" onClose={close}>
-          <form onSubmit={(event) => { event.preventDefault(); run(async () => { const data = await post('/auth/2fa/enable', { code }); setCodes(data.recoveryCodes); setUser(data.user); }); }}>
+          <form onSubmit={(event) => { event.preventDefault(); run(async (report) => { const data = await post('/auth/2fa/enable', { code }, report); setCodes(data.recoveryCodes); setUser(data.user); }); }}>
             <div className="modal-body">
               <div className="qr"><img src={setup.qr} width="180" height="180" alt="QR code for your authenticator app" /><div><p>Scan this with the app. If you cannot scan, type this key instead:</p><span className="key"><code>{setup.secret.match(/.{1,4}/g).join(' ')}</code><CopyButton value={setup.secret} label="Copy key" /></span></div></div>
               <Field label="6-digit code from the app" icon={Hash} value={code} onChange={(event) => setCode(event.target.value)} inputMode="numeric" autoComplete="one-time-code" maxLength={8} required autoFocus />
               <FormError error={error} />
             </div>
-            <footer><Button type="submit" kind="primary" icon={ShieldCheck} busy={busy}>Turn on</Button></footer>
+            <footer><Button type="submit" kind="primary" icon={ShieldCheck} busy={busy} progress={progress}>Turn on</Button></footer>
           </form>
         </Modal>
       )}
@@ -361,9 +370,9 @@ function TwoFactor() {
       )}
       {disabling && (
         <Modal title="Turn off two-factor authentication" onClose={close}>
-          <form onSubmit={(event) => { event.preventDefault(); run(async () => { const data = await post('/auth/2fa/disable', { code }); setUser(data.user); close(); toast('Two-factor authentication is off'); }); }}>
+          <form onSubmit={(event) => { event.preventDefault(); run(async (report) => { const data = await post('/auth/2fa/disable', { code }, report); setUser(data.user); close(); toast('Two-factor authentication is off'); }); }}>
             <div className="modal-body"><Field label="Code from your app, or a recovery code" icon={Hash} value={code} onChange={(event) => setCode(event.target.value)} autoComplete="one-time-code" maxLength={20} required autoFocus /><FormError error={error} /></div>
-            <footer><Button type="submit" kind="danger" icon={ShieldOff} busy={busy}>Turn off</Button></footer>
+            <footer><Button type="submit" kind="danger" icon={ShieldOff} busy={busy} progress={progress}>Turn off</Button></footer>
           </form>
         </Modal>
       )}
@@ -391,36 +400,36 @@ export function Account() {
     <>
       <div className="page-head"><div><h2>Account and security</h2><p>{user.email}</p></div></div>
       <div className="settings">
-        <form className="card" onSubmit={(event) => { event.preventDefault(); profile.run(async () => { setUser((await post('/auth/profile', { name })).user); toast('Name saved'); }); }}>
+        <form className="card" onSubmit={(event) => { event.preventDefault(); profile.run(async (report) => { setUser((await post('/auth/profile', { name }, report)).user); toast('Name saved'); }); }}>
           <header className="card-head"><h2>Profile</h2></header>
           <Field label="Name" icon={UserRound} value={name} onChange={(event) => setName(event.target.value)} maxLength={80} autoComplete="name" required />
           <FormError error={profile.error} />
-          <Button type="submit" kind="primary" icon={Save} busy={profile.busy}>Save name</Button>
+          <Button type="submit" kind="primary" icon={Save} busy={profile.busy} progress={profile.progress}>Save name</Button>
         </form>
         <TwoFactor />
-        <form className="card" onSubmit={(event) => { event.preventDefault(); password.run(async () => { setUser((await post('/auth/password', { current, next })).user); setCurrent(''); setNext(''); toast('Password changed. Other devices were signed out.'); }); }}>
+        <form className="card" onSubmit={(event) => { event.preventDefault(); password.run(async (report) => { setUser((await post('/auth/password', { current, next }, report)).user); setCurrent(''); setNext(''); toast('Password changed. Other devices were signed out.'); }); }}>
           <header className="card-head"><div><h2>Password</h2><p>{user.hasPassword ? 'Changing it signs out your other devices' : 'You sign in with Google. Add a password to sign in without it too.'}</p></div></header>
           <input type="email" value={user.email} readOnly hidden autoComplete="username" />
           {user.hasPassword && <PasswordField label="Current password" icon={KeyRound} value={current} onChange={(event) => setCurrent(event.target.value)} autoComplete="current-password" required />}
           <PasswordField label="New password" icon={KeyRound} value={next} onChange={(event) => setNext(event.target.value)} autoComplete="new-password" minLength={10} hint="At least 10 characters" required />
           <FormError error={password.error} />
-          <Button type="submit" kind="primary" icon={Save} busy={password.busy}>{user.hasPassword ? 'Change password' : 'Set password'}</Button>
+          <Button type="submit" kind="primary" icon={Save} busy={password.busy} progress={password.progress}>{user.hasPassword ? 'Change password' : 'Set password'}</Button>
         </form>
         {(config.googleEnabled || user.google) && (
           <section className="card">
             <header className="card-head"><div><h2>Google account</h2><p>{user.google ? 'Connected. You can sign in with Google.' : 'Connect it to sign in with one click'}</p></div></header>
             <FormError error={google.error} />
             {user.google
-              ? <Button icon={Unlink} busy={google.busy} onClick={() => google.run(async () => { setUser((await post('/auth/google/unlink')).user); toast('Google account disconnected'); })}>Disconnect</Button>
+              ? <Button icon={Unlink} busy={google.busy} progress={google.progress} onClick={() => google.run(async (report) => { setUser((await post('/auth/google/unlink', {}, report)).user); toast('Google account disconnected'); })}>Disconnect</Button>
               : <a className="button" href="/api/auth/google/start?link=1"><GoogleMark />Connect Google</a>}
           </section>
         )}
         {user.role === 'user' && user.expiresAt && (
-          <form className="card" onSubmit={(event) => { event.preventDefault(); license.run(async () => { const data = await post('/auth/redeem', { key }); setUser(data.user); setKey(''); toast(`Account extended to ${day(data.user.expiresAt)}`); }); }}>
+          <form className="card" onSubmit={(event) => { event.preventDefault(); license.run(async (report) => { const data = await post('/auth/redeem', { key }, report); setUser(data.user); setKey(''); toast(`Account extended to ${day(data.user.expiresAt)}`); }); }}>
             <header className="card-head"><div><h2>License</h2><p>Your account is active until {day(user.expiresAt)}. A key adds time to that date.</p></div></header>
             <Field label="License key" icon={KeyRound} value={key} onChange={(event) => setKey(event.target.value.toUpperCase())} placeholder="INVT-XXXXX-XXXXX-XXXXX-XXXXX" autoComplete="off" spellCheck="false" required />
             <FormError error={license.error} />
-            <Button type="submit" kind="primary" icon={CalendarPlus} busy={license.busy}>Add time</Button>
+            <Button type="submit" kind="primary" icon={CalendarPlus} busy={license.busy} progress={license.progress}>Add time</Button>
           </form>
         )}
       </div>

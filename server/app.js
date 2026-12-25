@@ -8,7 +8,7 @@ import { createPortfolio } from './portfolio.js';
 import { createVault } from './crypto.js';
 import { settingsStore } from './db.js';
 import { DIST } from './config.js';
-import { HttpError } from './http.js';
+import { describeError, HttpError } from './http.js';
 
 export function createApp({ db, config, fetchImpl = fetch, log = console, distDir = DIST }) {
   const settings = settingsStore(db);
@@ -63,6 +63,7 @@ export function createApp({ db, config, fetchImpl = fetch, log = console, distDi
   api.get('/config', (req, res) => {
     res.json({
       version: config.version,
+      releaseDate: config.releaseDate ?? null,
       buildId: config.buildId,
       landingEnabled: settings.get('landing_enabled', '1') === '1',
       googleEnabled: auth.googleEnabled(),
@@ -72,7 +73,7 @@ export function createApp({ db, config, fetchImpl = fetch, log = console, distDi
   });
   api.get('/version', (req, res) => res.json({ version: config.version, buildId: config.buildId }));
   api.use('/auth', auth.router);
-  api.use('/admin', auth.requireAdmin, createAdmin({ db, settings, vault, auth, config, portfolio, market }));
+  api.use('/admin', auth.requireAdmin, createAdmin({ db, settings, vault, auth, config, portfolio, market, log }));
   api.use(auth.requireActive, portfolio.router);
   api.use(() => {
     throw new HttpError(404, 'NOT_FOUND', 'Not found');
@@ -81,7 +82,11 @@ export function createApp({ db, config, fetchImpl = fetch, log = console, distDi
 
   // Hashed assets never change; everything else is revalidated so a deployment is picked up on the next request.
   function serveClient() {
-    app.use('/assets', express.static(path.join(distDir, 'assets'), { immutable: true, maxAge: '1y', fallthrough: false }));
+    // The photo reader is WebAssembly in its own worker. Only that worker may compile it; pages keep the strict policy.
+    const setHeaders = (res, file) => {
+      if (/^worker\.min-/.test(path.basename(file))) res.set('Content-Security-Policy', "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'");
+    };
+    app.use('/assets', express.static(path.join(distDir, 'assets'), { immutable: true, maxAge: '1y', fallthrough: false, setHeaders }));
     app.use(express.static(distDir, { index: false, setHeaders: (res) => res.set('Cache-Control', 'no-cache') }));
     app.get('/{*path}', (req, res) => {
       res.set('Cache-Control', 'no-store');
@@ -92,10 +97,8 @@ export function createApp({ db, config, fetchImpl = fetch, log = console, distDi
   function handleErrors() {
     app.use((error, req, res, next) => {
       if (res.headersSent) return next(error);
-      const status = error.status || error.statusCode || 500;
-      if (status >= 500 && !(error instanceof HttpError)) log.error(error);
-      const message = error instanceof HttpError ? error.message : status < 500 ? 'The request could not be read' : 'Something went wrong on the server';
-      res.set('Cache-Control', 'no-store').status(status).json({ error: { code: error instanceof HttpError ? error.code : 'ERROR', message } });
+      const { status, body } = describeError(error, log);
+      res.set('Cache-Control', 'no-store').status(status).json(body);
     });
   }
 

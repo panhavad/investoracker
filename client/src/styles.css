@@ -37,13 +37,30 @@ svg { flex: none; }
 .quiet { color: var(--muted); }
 .spin { animation: spin 0.9s linear infinite; }
 @keyframes spin { to { transform: rotate(1turn); } }
-@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 2s !important; transition: none !important; } }
+@media (prefers-reduced-motion: reduce) { .loader { animation: none !important; } *, *::before, *::after { animation-duration: 2s !important; transition: none !important; } }
 
-.boot { min-height: 100vh; display: grid; place-content: center; justify-items: center; gap: 14px; color: var(--muted); }
+.boot { min-height: 100vh; display: grid; place-content: center; justify-items: center; gap: 18px; padding: 20px; color: var(--muted); }
+.boot .loader { width: min(320px, 80vw); animation: none; }
+
+.loader { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 7px 14px; width: 100%; font-size: 0.93rem; text-align: left; color: var(--text); animation: appear 0.15s 0.1s both; }
+.loader b { font-variant-numeric: tabular-nums; }
+.track { grid-column: 1 / -1; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.track i { display: block; width: 0; height: 100%; border-radius: 3px; background: var(--accent); transition: width 0.2s ease-out; }
+@keyframes appear { from { opacity: 0; } }
+.loading { display: grid; gap: 18px; }
+.loading > .loader { max-width: 440px; }
+.loading.rows { padding: 18px 20px; }
+.ghost-rows { display: grid; gap: 14px; }
+.ghost-rows > div { display: flex; align-items: center; gap: 12px; }
+.ghost-rows b, .ghost-rows small { height: 12px; width: 32%; border-radius: 6px; background: var(--line); }
+.ghost-rows small { width: 12%; margin-left: auto; }
 
 .button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 38px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--text); font-weight: 560; white-space: nowrap; }
 .button:hover { background: var(--sunken); text-decoration: none; }
 .button:disabled { opacity: 0.6; cursor: default; }
+.button.busy { position: relative; overflow: hidden; opacity: 0.85; }
+.button.busy::after { content: ''; position: absolute; left: 0; bottom: 0; height: 3px; width: var(--done); background: currentColor; transition: width 0.2s ease-out; }
+.button .percent { font-variant-numeric: tabular-nums; }
 .button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, var(--text)); }
 .button.danger { background: var(--red-soft); border-color: transparent; color: var(--down); }

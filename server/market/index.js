@@ -1,3 +1,4 @@
+import { createProgress } from '../../shared/progress.js';
 import { addDays, dateIn } from '../http.js';
 import { splitFactor } from '../engine.js';
 import { binance, cambodia, createFx, createHttpClient, usCatalog, yahoo } from './providers.js';
@@ -40,7 +41,8 @@ export function createMarket({ db, settings, config, fetchImpl, log = console })
     });
   }
 
-  async function refreshCatalog({ force = false } = {}) {
+  async function refreshCatalog({ force = false, onProgress = () => {} } = {}) {
+    const reports = createProgress([{ label: 'Reading the US stock and ETF list', weight: 2 }, { label: 'Reading the Binance coin list' }], onProgress);
     const jobs = {
       us: async () => {
         const rows = await usCatalog(request);
@@ -60,7 +62,7 @@ export function createMarket({ db, settings, config, fetchImpl, log = console })
         });
       },
     };
-    for (const [name, job] of Object.entries(jobs)) {
+    for (const [index, [name, job]] of Object.entries(jobs).entries()) {
       const key = `catalog_${name}_at`;
       if (!force && Date.now() - Date.parse(settings.get(key, '1970-01-01')) < DAY) continue;
       try {
@@ -71,6 +73,7 @@ export function createMarket({ db, settings, config, fetchImpl, log = console })
         settings.set(`catalog_${name}_error`, error.message);
         log.warn(`Catalog ${name}: ${error.message}`);
       }
+      reports[index](1);
     }
   }
 
@@ -136,6 +139,13 @@ export function createMarket({ db, settings, config, fetchImpl, log = console })
       saveMeta(series, null, error.message);
       log.warn(`Prices ${series}: ${error.message}`);
     }
+  }
+
+  // Whether daily closes from this day on are stored. The CSX has no history to wait for.
+  function hasHistory(instrument, date) {
+    if (instrument.provider === 'csx') return true;
+    const from = db.get('SELECT from_date FROM series_meta WHERE series = ?', seriesOf(instrument))?.from_date;
+    return Boolean(from && from <= addDays(date, -10));
   }
 
   async function refreshInstrument(instrument, firstTradeDate) {
@@ -222,5 +232,5 @@ export function createMarket({ db, settings, config, fetchImpl, log = console })
     }
   }
 
-  return { fx, seedCatalog, refreshCatalog, refreshCsx, refreshInstrument, ensureHistory, priceSeries, splitsOf, priceOn, searchLive };
+  return { fx, seedCatalog, refreshCatalog, refreshCsx, refreshInstrument, ensureHistory, hasHistory, priceSeries, splitsOf, priceOn, searchLive };
 }

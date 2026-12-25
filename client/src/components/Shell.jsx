@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
-  ArrowDownToLine, ArrowLeftRight, Clock3, DollarSign, Hourglass, KeyRound, LayoutDashboard, LogOut, Menu, Moon, Plus, Search, Settings, ShieldCheck, Sun,
+  ArrowDownToLine, ArrowLeftRight, Clock3, DollarSign, Hourglass, KeyRound, LayoutDashboard, LogOut, Menu, Plus, Search, Settings, ShieldCheck,
   CircleHelp, UserRound, Users, Wallet, X,
 } from 'lucide-react';
 import { api, post } from '../api.js';
-import { useApp, usePortfolio } from '../state.jsx';
+import { useApp, useJobs, usePortfolio } from '../state.jsx';
+import { Loader } from './Loader.jsx';
 import { day } from '../format.js';
-import { Button, Field, FormError, Logo, PasswordField, PLATFORM, Segments, useAction } from './ui.jsx';
+import { Button, Field, FormError, Logo, PasswordField, PLATFORM, Segments, ThemeButton, useAction } from './ui.jsx';
 import { TradeModal } from './TradeModal.jsx';
 import { Tour } from './Tour.jsx';
 
@@ -18,16 +19,6 @@ const NAV = [
   { title: 'Administration', admin: true, items: [{ to: '/app/admin/users', label: 'Users', icon: Users, badge: 'pending' }, { to: '/app/admin/licenses', label: 'License keys', icon: KeyRound }, { to: '/app/admin/settings', label: 'Settings', icon: Settings }] },
   { title: 'Account', items: [{ to: '/app/account', label: 'Account and security', icon: ShieldCheck, tour: 'account' }] },
 ];
-
-export function ThemeButton() {
-  const { theme, setTheme } = useApp();
-  const next = theme === 'dark' ? 'light' : 'dark';
-  return (
-    <button className="icon-button" data-tour="theme" aria-label={`Switch to ${next} mode`} title={`Switch to ${next} mode`} onClick={() => setTheme(next)}>
-      {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
-    </button>
-  );
-}
 
 function useLogout() {
   const { setUser, toast } = useApp();
@@ -43,14 +34,25 @@ function useLogout() {
   };
 }
 
-function Sidebar({ open, close, pending, locked }) {
-  const { user, config } = useApp();
+function UserMenu({ locked }) {
+  const { user } = useApp();
   const logout = useLogout();
+  const who = <><span><b>{user.name}</b><small>{user.role === 'admin' ? 'Administrator' : 'Investor'}</small></span><i className="avatar"><UserRound size={17} /></i></>;
+  return (
+    <>
+      {locked ? <div className="who" title={user.email}>{who}</div> : <Link className="who" to="/app/account" title={user.email}>{who}</Link>}
+      <button className="icon-button" aria-label="Sign out" title="Sign out" onClick={logout}><LogOut size={18} /></button>
+    </>
+  );
+}
+
+function Sidebar({ open, close, pending, locked, startTour }) {
+  const { user, config } = useApp();
   return (
     <aside className={open ? 'sidebar open' : 'sidebar'}>
       <div className="brand">
         <Logo />
-        <div><b>Investoracker</b><small>v{config.version}</small></div>
+        <b>Investoracker</b>
         <button className="icon-button only-narrow" aria-label="Close menu" onClick={close}><X size={18} /></button>
       </div>
       <nav aria-label="Main" inert={locked}>
@@ -66,10 +68,9 @@ function Sidebar({ open, close, pending, locked }) {
           </div>
         ))}
       </nav>
-      <div className="me">
-        <span className="avatar">{user.name.slice(0, 1).toUpperCase()}</span>
-        <div><b>{user.name}</b><small>{user.email}</small></div>
-        <button className="icon-button" aria-label="Sign out" title="Sign out" onClick={logout}><LogOut size={17} /></button>
+      <div className="side-foot">
+        <div><b>Version {config.version}</b>{config.releaseDate && <small>Released {day(config.releaseDate)}</small>}</div>
+        {startTour && <button className="icon-button" data-tour="help" aria-label="Help and tour" title="Help and tour" onClick={startTour}><CircleHelp size={18} /></button>}
       </div>
     </aside>
   );
@@ -134,7 +135,7 @@ const TITLES = [
 
 function LockedPanel() {
   const { user, setUser, toast, loadSession } = useApp();
-  const { busy, error, run } = useAction();
+  const { busy, error, progress, run } = useAction();
   const [key, setKey] = useState('');
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
@@ -146,31 +147,31 @@ function LockedPanel() {
         <h1>Waiting for approval</h1>
         <p>Your account was created. An administrator has to approve it before you can use the application.</p>
         <FormError error={error} />
-        <Button busy={busy} icon={Clock3} onClick={() => run(loadSession)}>Check again</Button>
+        <Button busy={busy} progress={progress} icon={Clock3} onClick={() => run(loadSession)}>Check again</Button>
       </div>
     );
   }
   if (user.expired) {
     return (
-      <form className="lock-card" onSubmit={(event) => { event.preventDefault(); run(async () => { const data = await post('/auth/redeem', { key }); setUser(data.user); toast(`Account active until ${day(data.user.expiresAt)}`); }); }}>
+      <form className="lock-card" onSubmit={(event) => { event.preventDefault(); run(async (report) => { const data = await post('/auth/redeem', { key }, report); setUser(data.user); toast(`Account active until ${day(data.user.expiresAt)}`); }); }}>
         <span className="tile red large"><Clock3 size={24} /></span>
         <h1>Your account has expired</h1>
         <p>It ended on {day(user.expiresAt)}. Your data is safe. Enter a license key to continue, or ask your administrator to renew the account.</p>
         <Field label="License key" icon={KeyRound} value={key} onChange={(event) => setKey(event.target.value.toUpperCase())} placeholder="INVT-XXXXX-XXXXX-XXXXX-XXXXX" autoComplete="off" spellCheck="false" required />
         <FormError error={error} />
-        <Button type="submit" kind="primary wide" busy={busy} icon={ShieldCheck}>Reactivate account</Button>
+        <Button type="submit" kind="primary wide" busy={busy} progress={progress} icon={ShieldCheck}>Reactivate account</Button>
       </form>
     );
   }
   return (
-    <form className="lock-card" onSubmit={(event) => { event.preventDefault(); run(async () => { const data = await post('/auth/password', { current, next }); setUser(data.user); toast('Password changed'); }); }}>
+    <form className="lock-card" onSubmit={(event) => { event.preventDefault(); run(async (report) => { const data = await post('/auth/password', { current, next }, report); setUser(data.user); toast('Password changed'); }); }}>
       <span className="tile blue large"><KeyRound size={24} /></span>
       <h1>Choose your own password</h1>
       <p>An administrator set the current one, so it has to be replaced before you continue.</p>
       <PasswordField label="Current password" icon={KeyRound} value={current} onChange={(event) => setCurrent(event.target.value)} autoComplete="current-password" required />
       <PasswordField label="New password" icon={KeyRound} value={next} onChange={(event) => setNext(event.target.value)} autoComplete="new-password" minLength={10} hint="At least 10 characters" required />
       <FormError error={error} />
-      <Button type="submit" kind="primary wide" busy={busy} icon={ShieldCheck}>Save password</Button>
+      <Button type="submit" kind="primary wide" busy={busy} progress={progress} icon={ShieldCheck}>Save password</Button>
     </form>
   );
 }
@@ -180,7 +181,7 @@ function LockedShell() {
     <div className="shell locked">
       <Sidebar locked />
       <div className="main">
-        <header className="topbar"><h1>Overview</h1><span className="spacer" /><ThemeButton /></header>
+        <header className="topbar"><h1>Overview</h1><span className="spacer" /><ThemeButton /><UserMenu locked /></header>
         <main>
           <div className="ghost" inert aria-hidden="true">
             <div className="stats">{Array.from({ length: 6 }, (_, index) => <div className="card stat" key={index}><span className="tile" /><b /><small /></div>)}</div>
@@ -204,6 +205,7 @@ export function Shell() {
 function ActiveShell() {
   const { user, setUser, currency, setCurrency, khrPerUsd, dataVersion } = useApp();
   const portfolio = usePortfolio();
+  const jobs = useJobs();
   const location = useLocation();
   const navigate = useNavigate();
   const [menu, setMenu] = useState(false);
@@ -245,7 +247,7 @@ function ActiveShell() {
   return (
     <div className="shell">
       <a className="skip" href="#content">Skip to content</a>
-      <Sidebar open={menu} close={() => setMenu(false)} pending={pending} />
+      <Sidebar open={menu} close={() => setMenu(false)} pending={pending} startTour={() => { setMenu(false); navigate('/app'); setTouring(true); }} />
       {menu && <button className="scrim" aria-label="Close menu" onClick={() => setMenu(false)} />}
       <div className="main">
         <header className="topbar">
@@ -255,11 +257,18 @@ function ActiveShell() {
           <button className="search" data-tour="search" onClick={() => setPalette(true)}><Search size={16} /><span>Search</span><kbd>Ctrl K</kbd></button>
           <Segments label="Display currency" options={[{ value: 'USD', label: 'USD', icon: DollarSign }, ...(khrPerUsd ? [{ value: 'KHR', label: 'KHR' }] : [])]} value={currency} onChange={setCurrency} />
           <ThemeButton />
-          <button className="icon-button" data-tour="help" aria-label="Take the tour" title="Take the tour" onClick={() => { navigate('/app'); setTouring(true); }}><CircleHelp size={18} /></button>
-          <Link className="who" to="/app/account"><span><b>{user.name}</b><small>{user.role === 'admin' ? 'Administrator' : 'Investor'}</small></span><i className="avatar"><UserRound size={17} /></i></Link>
+          <UserMenu />
         </header>
-        <main id="content"><Outlet context={{ portfolio, holdings, openTrade }} /></main>
+        <main id="content"><Outlet context={{ portfolio, holdings, openTrade, jobs }} /></main>
       </div>
+      {jobs.length > 0 && (
+        <section className="jobs" aria-label="Calculating in the background">
+          <h2>Calculating in the background</h2>
+          <p>You can keep using the application.</p>
+          {jobs.slice(0, 3).map((job) => <Loader key={job.id} percent={job.percent} label={job.label.includes(job.symbol) ? job.label : `${job.symbol}: ${job.label}`} />)}
+          {jobs.length > 3 && <small>and {jobs.length - 3} more waiting</small>}
+        </section>
+      )}
       {palette && <Palette holdings={holdings} openTrade={openTrade} onClose={() => setPalette(false)} />}
       {trade && <TradeModal {...trade} holdings={holdings} onClose={() => setTrade(null)} />}
       {touring && location.pathname === '/app' && (

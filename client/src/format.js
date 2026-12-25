@@ -41,6 +41,21 @@ export const monthYear = (value) => toDate(value).toLocaleDateString('en-GB', { 
 export const clock = (value) => toDate(value).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 export const dayTime = (value) => (value ? `${day(value)}, ${clock(value)}` : '-');
 
+export const exactTime = (value) => `${day(value)}, ${localTime(toDate(value))}`;
+
+// Accepts 14:30:05, 14:30, 143005, 1430, 9:05 and 2:30 pm; returns 24-hour HH:MM:SS, or null when it is not a time.
+export function readTime(text) {
+  const match = String(text).trim().match(/^(\d{1,2})\s*[:.\s]?\s*(\d{2})(?:\s*[:.\s]?\s*(\d{2}))?\s*([ap])?\.?m?\.?$/i);
+  if (!match) return null;
+  let hour = Number(match[1]);
+  if (match[4]) {
+    if (hour < 1 || hour > 12) return null;
+    hour = (hour % 12) + (match[4].toLowerCase() === 'p' ? 12 : 0);
+  }
+  if (hour > 23 || Number(match[2]) > 59 || Number(match[3] || 0) > 59) return null;
+  return `${String(hour).padStart(2, '0')}:${match[2]}:${match[3] || '00'}`;
+}
+
 export function ago(value) {
   if (!value) return 'never';
   const minutes = Math.round((Date.now() - new Date(value)) / 60_000);
@@ -52,7 +67,7 @@ export function ago(value) {
 
 export const localDate = (when = new Date()) =>
   `${when.getFullYear()}-${String(when.getMonth() + 1).padStart(2, '0')}-${String(when.getDate()).padStart(2, '0')}`;
-export const localTime = (when = new Date()) => `${String(when.getHours()).padStart(2, '0')}:${String(when.getMinutes()).padStart(2, '0')}`;
+export const localTime = (when = new Date()) => `${[when.getHours(), when.getMinutes(), when.getSeconds()].map((part) => String(part).padStart(2, '0')).join(':')}`;
 
 export const tone = (value) => (value > 0.005 ? 'up' : value < -0.005 ? 'down' : '');
 export const returnOf = (row) => (row.investedUsd > 0 ? row.pnlUsd / row.investedUsd : NaN);

@@ -1,12 +1,15 @@
+import crypto from 'node:crypto';
 import express from 'express';
 import { rateLimit } from 'express-rate-limit';
-import { addDays, badRequest, dateIn, HttpError, integer, isoDate, notFound, oneOf, pool, positive, text } from './http.js';
+import { createProgress, track } from '../shared/progress.js';
+import { addDays, badRequest, breathe, dateIn, HttpError, integer, isoDate, longDate, notFound, oneOf, pool, positive, text, withProgress } from './http.js';
 import { buildPoints, findOverdraw, quantityAt } from './engine.js';
 import { seriesOf } from './market/index.js';
 import { PLATFORMS } from './market/seeds.js';
 
 const PLATFORM_IDS = Object.keys(PLATFORMS);
 const INTRADAY_DAYS = 14;
+const KEEP_FINISHED_JOBS = 120_000;
 const RANGES = { '1W': 7, '1M': 31, '3M': 92, '6M': 183, '1Y': 366, ALL: null };
 
 export function createPortfolio({ db, market, config, log = console }) {
@@ -69,40 +72,76 @@ export function createPortfolio({ db, market, config, log = console }) {
   }
 
   // One full pass: collect prices for everything anyone holds, then store a new point for every holding.
+  // Callers arriving during a pass join it. Labels never name an investment, because it may belong to another user.
   let running = null;
-  function refreshAll({ csx = true } = {}) {
-    running ??= (async () => {
-      const held = db.all(
-        `SELECT i.*, MIN(t.trade_date) AS first_date FROM instruments i JOIN transactions t ON t.instrument_id = i.id GROUP BY i.id`,
-      );
-      if (csx) await market.refreshCsx();
-      const firstByCurrency = new Map([['KHR', addDays(today(), -7)]]);
-      const bySeries = new Map();
-      for (const row of held) {
-        const known = firstByCurrency.get(row.currency);
-        if (!known || row.first_date < known) firstByCurrency.set(row.currency, row.first_date);
-        const series = seriesOf(row);
-        if (!bySeries.has(series) || row.first_date < bySeries.get(series).first_date) bySeries.set(series, row);
-      }
-      for (const [currency, from] of firstByCurrency) await market.fx.ensure(currency, from);
-
-      await pool(bySeries.values(), 4, (row) => market.refreshInstrument(row, row.first_date));
-
-      for (const { user_id: userId } of db.all('SELECT DISTINCT user_id FROM transactions')) {
-        rebuild(userId);
-        await new Promise((resolve) => setImmediate(resolve));
-      }
-    })().finally(() => {
+  let latest = null;
+  const watchers = new Set();
+  function refreshAll({ csx = true, onProgress } = {}) {
+    if (onProgress) {
+      watchers.add(onProgress);
+      if (running && latest) onProgress(latest);
+    }
+    running ??= collectAll(csx, (progress) => {
+      latest = progress;
+      watchers.forEach((watcher) => watcher(progress));
+    }).finally(() => {
       running = null;
+      latest = null;
+      watchers.clear();
     });
     return running;
   }
 
+  async function collectAll(csx, onProgress) {
+    const held = db.all(
+      `SELECT i.*, MIN(t.trade_date) AS first_date FROM instruments i JOIN transactions t ON t.instrument_id = i.id GROUP BY i.id`,
+    );
+    const firstByCurrency = new Map([['KHR', addDays(today(), -7)]]);
+    const bySeries = new Map();
+    for (const row of held) {
+      const known = firstByCurrency.get(row.currency);
+      if (!known || row.first_date < known) firstByCurrency.set(row.currency, row.first_date);
+      const series = seriesOf(row);
+      if (!bySeries.has(series) || row.first_date < bySeries.get(series).first_date) bySeries.set(series, row);
+    }
+    const [csxDone, ratesDone, pricesDone, profitDone] = createProgress(
+      [
+        { label: 'Collecting Cambodia CSX prices' },
+        { label: 'Collecting exchange rates', weight: firstByCurrency.size },
+        { label: 'Collecting stock, fund and coin prices', weight: Math.max(1, bySeries.size) },
+        { label: 'Calculating profit and loss' },
+      ],
+      onProgress,
+    );
+
+    if (csx) await market.refreshCsx();
+    csxDone(1);
+    let rates = 0;
+    for (const [currency, from] of firstByCurrency) {
+      await market.fx.ensure(currency, from, (fraction, label) => ratesDone((rates + fraction) / firstByCurrency.size, label));
+      rates += 1;
+      ratesDone(rates / firstByCurrency.size);
+    }
+    let prices = 0;
+    await pool(bySeries.values(), 4, async (row) => {
+      await market.refreshInstrument(row, row.first_date);
+      prices += 1;
+      pricesDone(prices / bySeries.size, `Collecting stock, fund and coin prices, ${prices} of ${bySeries.size}`);
+    });
+    pricesDone(1);
+    const users = db.all('SELECT DISTINCT user_id FROM transactions');
+    for (const [index, { user_id: userId }] of users.entries()) {
+      await breathe();
+      rebuild(userId);
+      profitDone((index + 1) / users.length);
+    }
+    profitDone(1);
+  }
   function readTiming(body) {
     const date = isoDate(body.date);
-    if (typeof body.time !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(body.time)) throw badRequest('Time must look like 14:30');
+    if (typeof body.time !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/.test(body.time)) throw badRequest('Time must look like 14:30:05');
     const at = Date.parse(body.at);
-    if (!Number.isFinite(at) || Math.abs(at - Date.parse(`${date}T${body.time}:00Z`)) > 15 * 3_600_000) throw badRequest('Date and time do not match');
+    if (!Number.isFinite(at) || Math.abs(at - Date.parse(`${date}T${body.time.slice(0, 5)}:00Z`)) > 15 * 3_600_000) throw badRequest('Date and time do not match');
     if (at > Date.now() + 5 * 60_000) throw badRequest('The date is in the future');
     return { date, time: body.time, at };
   }
@@ -142,13 +181,107 @@ export function createPortfolio({ db, market, config, log = console }) {
     if (date) throw new HttpError(422, 'NOT_ENOUGH_HELD', `This would withdraw more ${instrument.symbol} than you held on ${date}.`);
   }
 
-  async function prepareHistory(instrument, date) {
-    await Promise.all([market.ensureHistory(instrument, date), market.fx.ensure(instrument.currency, date)]);
-    if (!market.fx.lookup(instrument.currency)) {
-      throw new HttpError(503, 'FX_UNAVAILABLE', `The ${instrument.currency} exchange rate could not be collected. Try again in a minute.`);
+  // Everything a saved transaction needs before profit can be calculated, reported step by step.
+  async function prepareTrade(userId, body, existing, onProgress) {
+    const { symbol, currency } = instrumentById(existing?.instrument_id ?? body.instrumentId);
+    const [lookedUp, history, rates, calculated] = createProgress(
+      [
+        { label: `Checking the ${symbol} price` },
+        { label: `Collecting ${symbol} daily prices`, weight: 3 },
+        { label: `Collecting the ${currency} exchange rate`, weight: currency === 'USD' ? 0 : 3 },
+        { label: 'Calculating profit and loss for every day' },
+      ],
+      onProgress,
+    );
+    const trade = await readTrade(userId, body, existing);
+    lookedUp(1);
+    await collectFor(trade.instrument, trade.date, history, rates);
+    if (!market.fx.lookup(currency)) {
+      throw new HttpError(503, 'FX_UNAVAILABLE', `The ${currency} exchange rate could not be collected. Try again in a minute.`);
     }
+    await breathe();
+    return { trade, calculated };
   }
 
+  async function collectFor(instrument, date, history, rates) {
+    history(0, `Collecting ${instrument.symbol} daily prices since ${longDate(date)}`);
+    await Promise.all([
+      market.ensureHistory(instrument, date).then(() => history(1)),
+      market.fx.ensure(instrument.currency, date, rates).then(() => rates(1)),
+    ]);
+  }
+
+  const firstDate = (trades) => trades.reduce((first, trade) => (trade.trade_date < first ? trade.trade_date : first), trades[0].trade_date);
+
+  // Only what must be right before saving; prices and profit since the purchase follow in the background.
+  async function checkTrade(userId, body, existing, onProgress) {
+    const instrument = instrumentById(existing?.instrument_id ?? body.instrumentId);
+    const [checked] = createProgress([{ label: `Checking the ${instrument.symbol} price` }, { label: 'Saving', weight: 0 }], onProgress);
+    const trade = await readTrade(userId, body, existing);
+    const trades = tradesOf(userId, instrument.id);
+    // Share splits decide how much was held, so they have to be known before a withdrawal or a change is accepted.
+    if (trades.length && (existing || trade.type === 'WITHDRAW')) await market.ensureHistory(instrument, firstDate(trades));
+    checked(1);
+    return { trade, calculated: () => {} };
+  }
+
+  // Background calculations: one per holding, kept for a while after they end so every open tab can notice.
+  const jobs = new Map();
+  const queues = new Map();
+  const jobView = ({ id, instrumentId, symbol, platform, state, percent, label, message }) => ({ id, instrumentId, symbol, platform, state, percent, label, message });
+
+  function calculateLater(userId, instrument) {
+    if (!jobs.has(userId)) jobs.set(userId, new Map());
+    const mine = jobs.get(userId);
+    const current = mine.get(instrument.id);
+    if (current?.state === 'running') {
+      current.again = true;
+      return current;
+    }
+    const job = { id: crypto.randomUUID(), instrumentId: instrument.id, symbol: instrument.symbol, platform: instrument.platform, state: 'running', percent: 0, label: `Preparing the ${instrument.symbol} calculation`, message: null };
+    mine.set(instrument.id, job);
+    const queue = (queues.get(userId) || Promise.resolve()).then(() => calculate(userId, instrument, job));
+    queues.set(userId, queue);
+    queue.then(() => {
+      if (queues.get(userId) === queue) queues.delete(userId);
+      setTimeout(() => {
+        if (mine.get(instrument.id) === job) mine.delete(instrument.id);
+        if (!mine.size && jobs.get(userId) === mine) jobs.delete(userId);
+      }, KEEP_FINISHED_JOBS).unref();
+    });
+    return job;
+  }
+
+  async function calculate(userId, instrument, job) {
+    try {
+      do {
+        job.again = false;
+        job.message = null;
+        const trades = tradesOf(userId, instrument.id);
+        if (!trades.length) break;
+        const from = firstDate(trades);
+        const [history, rates, calculated] = createProgress(
+          [
+            { label: `Collecting ${instrument.symbol} daily prices`, weight: 3 },
+            { label: `Collecting the ${instrument.currency} exchange rate`, weight: instrument.currency === 'USD' ? 0 : 3 },
+            { label: `Calculating ${instrument.symbol} profit and loss from ${longDate(from)} to today` },
+          ],
+          (progress) => Object.assign(job, progress),
+        );
+        await collectFor(instrument, from, history, rates);
+        await breathe();
+        rebuild(userId, { changedId: instrument.id });
+        calculated(1);
+        if (!market.fx.lookup(instrument.currency)) job.message = `The ${instrument.currency} exchange rate could not be collected.`;
+        else if (!market.hasHistory(instrument, from)) job.message = `${instrument.symbol} prices could not be collected.`;
+      } while (job.again);
+      job.state = job.message ? 'failed' : 'done';
+      if (job.message) job.message += ' Your entry is saved, and this is tried again automatically every few minutes.';
+    } catch (error) {
+      log.error(error);
+      Object.assign(job, { state: 'failed', message: `The ${instrument.symbol} calculation stopped. Your entry is saved, and this is tried again automatically every few minutes.` });
+    }
+  }
   const tradeView = (row) => ({
     id: row.id,
     instrumentId: row.instrument_id,
@@ -281,6 +414,21 @@ export function createPortfolio({ db, market, config, log = console }) {
     res.json({ items: rows.slice(0, 40), more: rows.length > 40 });
   });
 
+  // Finds which investments the words read from a photo could mean.
+  router.post('/instruments/match', lookupLimit, (req, res) => {
+    const list = (value, pattern, max) => {
+      if (!Array.isArray(value)) throw badRequest('Send lists of symbols and words');
+      return [...new Set(value.filter((item) => typeof item === 'string' && pattern.test(item)))].slice(0, max);
+    };
+    const symbols = list(req.body.symbols, /^[A-Z0-9.]{1,12}$/, 60);
+    const words = list(req.body.words, /^[\p{L}\d]{4,30}$/u, 12);
+    const columns = 'id, platform, symbol, name, type, exchange, currency, rank';
+    const found = new Map();
+    for (const symbol of symbols) for (const row of db.all(`SELECT ${columns} FROM instruments WHERE symbol = ? AND active = 1`, symbol)) found.set(row.id, row);
+    for (const word of words) for (const row of db.all(`SELECT ${columns} FROM instruments WHERE name LIKE ? AND active = 1 ORDER BY rank LIMIT 12`, `${word}%`)) found.set(row.id, row);
+    res.json([...found.values()]);
+  });
+
   router.get('/instruments/:id', (req, res) => {
     const instrument = instrumentById(req.params.id);
     const quote = db.get('SELECT price, as_of FROM quotes WHERE series = ?', seriesOf(instrument));
@@ -292,18 +440,20 @@ export function createPortfolio({ db, market, config, log = console }) {
     });
   });
 
-  router.get('/instruments/:id/quote', lookupLimit, async (req, res) => {
+  router.get('/instruments/:id/quote', lookupLimit, withProgress(async (req, onProgress) => {
     const instrument = instrumentById(req.params.id);
     const timing = readTiming(req.query);
-    const [quote] = await Promise.all([market.priceOn(instrument, { ...timing, userId: req.user.id }), market.fx.ensure(instrument.currency, timing.date)]);
+    const [quote] = await track([{ label: `Looking up the ${instrument.symbol} price on ${longDate(timing.date)}`, run: () => market.priceOn(instrument, { ...timing, userId: req.user.id }) }], onProgress);
     const trades = tradesOf(req.user.id, instrument.id).filter((trade) => String(trade.id) !== req.query.except);
-    res.json({
-      price: quote?.price ?? null,
-      asOf: quote?.asOf ?? null,
-      source: quote?.source ?? null,
-      held: Math.max(0, quantityAt(trades, market.splitsOf(instrument), new Date(timing.at).toISOString(), timing.date)),
-    });
-  });
+    return {
+      body: {
+        price: quote?.price ?? null,
+        asOf: quote?.asOf ?? null,
+        source: quote?.source ?? null,
+        held: Math.max(0, quantityAt(trades, market.splitsOf(instrument), new Date(timing.at).toISOString(), timing.date)),
+      },
+    };
+  }, log));
 
   router.get('/instruments/:id/prices', (req, res) => {
     const instrument = instrumentById(req.params.id);
@@ -353,9 +503,9 @@ export function createPortfolio({ db, market, config, log = console }) {
     res.json(rows.map(tradeView));
   });
 
-  router.post('/transactions', writeLimit, async (req, res) => {
-    const trade = await readTrade(req.user.id, req.body);
-    await prepareHistory(trade.instrument, trade.date);
+  router.post('/transactions', writeLimit, withProgress(async (req, onProgress) => {
+    const background = req.body.background === true;
+    const { trade, calculated } = await (background ? checkTrade : prepareTrade)(req.user.id, req.body, null, onProgress);
     const stamp = new Date().toISOString();
     const id = db.tx(() => {
       const { lastInsertRowid } = db.run(
@@ -364,11 +514,12 @@ export function createPortfolio({ db, market, config, log = console }) {
         req.user.id, trade.instrument.id, trade.type, new Date(trade.at).toISOString(), trade.date, trade.time, trade.quantity, trade.money, trade.fee, trade.note, stamp, stamp,
       );
       assertLedger(req.user.id, trade.instrument, tradesOf(req.user.id, trade.instrument.id));
-      rebuild(req.user.id, { changedId: trade.instrument.id });
+      if (!background) rebuild(req.user.id, { changedId: trade.instrument.id });
       return Number(lastInsertRowid);
     });
-    res.status(201).json({ id });
-  });
+    calculated(1);
+    return { status: 201, body: { id, ...(background ? { job: jobView(calculateLater(req.user.id, trade.instrument)) } : {}) } };
+  }, log));
 
   const ownTrade = (req) => {
     const row = db.get('SELECT * FROM transactions WHERE id = ? AND user_id = ?', integer(req.params.id, 'Transaction'), req.user.id);
@@ -376,10 +527,10 @@ export function createPortfolio({ db, market, config, log = console }) {
     return row;
   };
 
-  router.put('/transactions/:id', writeLimit, async (req, res) => {
+  router.put('/transactions/:id', writeLimit, withProgress(async (req, onProgress) => {
     const existing = ownTrade(req);
-    const trade = await readTrade(req.user.id, req.body, existing);
-    await prepareHistory(trade.instrument, trade.date);
+    const background = req.body.background === true;
+    const { trade, calculated } = await (background ? checkTrade : prepareTrade)(req.user.id, req.body, existing, onProgress);
     db.tx(() => {
       const { changes } = db.run(
         `UPDATE transactions SET type = ?, traded_at = ?, trade_date = ?, trade_time = ?, quantity = ?, money = ?, fee = ?, note = ?, updated_at = ? WHERE id = ? AND user_id = ?`,
@@ -387,10 +538,11 @@ export function createPortfolio({ db, market, config, log = console }) {
       );
       if (!changes) throw notFound('That transaction does not exist');
       assertLedger(req.user.id, trade.instrument, tradesOf(req.user.id, trade.instrument.id));
-      rebuild(req.user.id, { changedId: trade.instrument.id });
+      if (!background) rebuild(req.user.id, { changedId: trade.instrument.id });
     });
-    res.json({ id: existing.id });
-  });
+    calculated(1);
+    return { body: { id: existing.id, ...(background ? { job: jobView(calculateLater(req.user.id, trade.instrument)) } : {}) } };
+  }, log));
 
   router.delete('/transactions/:id', writeLimit, (req, res) => {
     const existing = ownTrade(req);
@@ -403,12 +555,13 @@ export function createPortfolio({ db, market, config, log = console }) {
     res.json({ ok: true });
   });
 
+  router.get('/portfolio/jobs', (req, res) => res.json([...(jobs.get(req.user.id)?.values() || [])].map(jobView)));
   router.get('/portfolio/summary', (req, res) => res.json(summary(req.user.id)));
   router.get('/portfolio/history', (req, res) => res.json(history(req.user.id, req.query.scope, req.query.range)));
-  router.post('/portfolio/refresh', perUser(4), async (req, res) => {
-    await refreshAll();
-    res.json({ ok: true });
-  });
+  router.post('/portfolio/refresh', perUser(4), withProgress(async (req, onProgress) => {
+    await refreshAll({ onProgress });
+    return { body: { ok: true } };
+  }, log));
 
   return { router, refreshAll, rebuild };
 }

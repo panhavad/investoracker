@@ -74,7 +74,7 @@ export function TradesTable({ rows, showAsset = true }) {
           title="Delete this transaction?" icon={Trash2} action="Delete"
           message={`${deleting.type === 'BUY' ? 'Purchase' : 'Withdrawal'} of ${quantity(deleting.quantity)} ${deleting.symbol} on ${day(deleting.date)}. Your profit history is recalculated without it.`}
           onClose={() => setDeleting(null)}
-          onConfirm={async () => { await remove(`/transactions/${deleting.id}`); toast('Transaction deleted'); changed(); }}
+          onConfirm={async (report) => { await remove(`/transactions/${deleting.id}`, report); toast('Transaction deleted'); changed(); }}
         />
       )}
     </>

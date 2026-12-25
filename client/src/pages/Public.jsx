@@ -3,8 +3,7 @@ import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react
 import { ArrowLeft, ArrowRight, CircleCheck, Hash, KeyRound, LogIn, Mail, ShieldCheck, UserPlus, UserRound } from 'lucide-react';
 import { post } from '../api.js';
 import { useApp } from '../state.jsx';
-import { Button, Field, FormError, Logo, PasswordField, PLATFORM, Tile, useAction } from '../components/ui.jsx';
-import { ThemeButton } from '../components/Shell.jsx';
+import { Button, Field, FormError, GoogleMark, Logo, PasswordField, PLATFORM, ThemeButton, Tile, useAction } from '../components/ui.jsx';
 
 const GOOGLE_ERRORS = {
   google_off: 'Google sign-in is not set up on this server.',
@@ -12,20 +11,9 @@ const GOOGLE_ERRORS = {
   google_link_first: 'An account with this email already exists. Sign in with your password, then connect Google under Account and security.',
 };
 
-export function GoogleMark() {
-  return (
-    <svg width="17" height="17" viewBox="0 0 48 48" aria-hidden="true">
-      <path fill="#4285F4" d="M45.100 24.500c0-1.600-.1-3.100-.4-4.500H24v8.500h11.800c-.5 2.700-2.100 5-4.400 6.600v5.500h7.100c4.200-3.800 6.600-9.500 6.600-16.100z" />
-      <path fill="#34A853" d="M24 46c5.900 0 10.900-2 14.500-5.300l-7.100-5.500c-2 1.300-4.500 2.100-7.400 2.100-5.700 0-10.600-3.900-12.300-9.100H4.300v5.700C7.900 41.100 15.400 46 24 46z" />
-      <path fill="#FBBC05" d="M11.700 28.200c-.4-1.300-.7-2.700-.7-4.200s.2-2.900.7-4.200v-5.700H4.300C2.800 17.100 2 20.400 2 24s.8 6.900 2.300 9.900l7.400-5.700z" />
-      <path fill="#EA4335" d="M24 10.700c3.200 0 6.100 1.100 8.400 3.300l6.300-6.300C34.900 4.100 29.900 2 24 2 15.400 2 7.900 6.900 4.300 14.100l7.400 5.700c1.700-5.200 6.600-9.100 12.300-9.100z" />
-    </svg>
-  );
-}
-
 export function Auth({ mode }) {
   const { config, user, stage, setUser, loadSession, loadConfig } = useApp();
-  const { busy, error, run, clear } = useAction();
+  const { busy, error, progress, run, clear } = useAction();
   const [params] = useSearchParams();
   const location = useLocation();
   const navigate = useNavigate();
@@ -43,17 +31,17 @@ export function Auth({ mode }) {
 
   const submit = (event) => {
     event.preventDefault();
-    run(async () => {
+    run(async (report) => {
       if (second) {
         try {
-          setUser((await post('/auth/2fa', { code: form.code })).user);
+          setUser((await post('/auth/2fa', { code: form.code }, report)).user);
         } catch (problem) {
           if (problem.code === 'SIGNED_OUT') await loadSession();
           throw problem;
         }
         return;
       }
-      const data = await post(registering ? '/auth/register' : '/auth/login', { name: form.name, email: form.email, password: form.password, ...(config.firstRun && registering ? { setupCode: form.setupCode } : {}) });
+      const data = await post(registering ? '/auth/register' : '/auth/login', { name: form.name, email: form.email, password: form.password, ...(config.firstRun && registering ? { setupCode: form.setupCode } : {}) }, report);
       if (data.stage === '2fa') await loadSession();
       else {
         setUser(data.user);
@@ -89,7 +77,7 @@ export function Auth({ mode }) {
               <p>Open your authenticator app and type the 6-digit code. A recovery code works too.</p>
               <Field label="Authentication code" icon={Hash} value={form.code} onChange={set('code')} autoComplete="one-time-code" autoFocus required maxLength={20} />
               <FormError error={error} />
-              <Button type="submit" kind="primary wide" busy={busy} icon={ShieldCheck}>Verify</Button>
+              <Button type="submit" kind="primary wide" busy={busy} progress={progress} icon={ShieldCheck}>Verify</Button>
               <Button kind="wide" icon={ArrowLeft} onClick={back}>Use another account</Button>
             </>
           ) : (
@@ -102,7 +90,7 @@ export function Auth({ mode }) {
               <PasswordField label="Password" icon={KeyRound} value={form.password} onChange={set('password')} autoComplete={registering ? 'new-password' : 'current-password'} minLength={registering ? 10 : undefined} hint={registering ? 'At least 10 characters' : undefined} required />
               {registering && config.firstRun && config.setupCodeRequired && <Field label="Setup code" icon={ShieldCheck} value={form.setupCode} onChange={set('setupCode')} autoComplete="off" hint="The SETUP_CODE value set on the server" required />}
               <FormError error={error} />
-              <Button type="submit" kind="primary wide" busy={busy} icon={registering ? UserPlus : LogIn}>{registering ? 'Create account' : 'Sign in'}</Button>
+              <Button type="submit" kind="primary wide" busy={busy} progress={progress} icon={registering ? UserPlus : LogIn}>{registering ? 'Create account' : 'Sign in'}</Button>
               {config.googleEnabled && <><div className="or">or</div><a className="button wide" href="/api/auth/google/start"><GoogleMark />Continue with Google</a></>}
               {!config.firstRun && <p className="switch">{registering ? <>Already registered? <Link to="/login">Sign in</Link></> : <>No account yet? <Link to="/register">Create one</Link></>}</p>}
             </>

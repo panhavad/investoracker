@@ -21,15 +21,16 @@ const store = (key, value) => {
   }
 };
 
-export function AppProvider({ children }) {
-  const [config, setConfig] = useState(null);
-  const [session, setSession] = useState({ loading: true, user: null, stage: null });
-  const [failed, setFailed] = useState(false);
+// `initial` holds what the starter in main.jsx already loaded.
+export function AppProvider({ initial, children }) {
+  const [config, setConfig] = useState(initial.config);
+  const [session, setSession] = useState(initial.session);
+  const firstPortfolio = useRef(initial.portfolio);
   const [toasts, setToasts] = useState([]);
   const [update, setUpdate] = useState(null);
   const [theme, setThemeState] = useState(document.documentElement.dataset.theme);
   const [currency, setCurrencyState] = useState(stored('currency', 'USD'));
-  const [khrPerUsd, setKhrPerUsd] = useState(null);
+  const [khrPerUsd, setKhrPerUsd] = useState(initial.portfolio?.khrPerUsd ?? null);
   const [dataVersion, setDataVersion] = useState(0);
   const nextToast = useRef(1);
 
@@ -40,24 +41,11 @@ export function AppProvider({ children }) {
   }, []);
 
   const loadConfig = useCallback(async () => setConfig(await api('/config')), []);
-  const loadSession = useCallback(async () => {
-    const data = await api('/auth/me');
-    setSession({ loading: false, user: data.user || null, stage: data.stage || null });
+  const loadSession = useCallback(async (report) => {
+    const data = await api('/auth/me', { report });
+    setSession({ user: data.user || null, stage: data.stage || null });
   }, []);
-  const setUser = useCallback((user) => setSession({ loading: false, user, stage: null }), []);
-
-  const boot = useCallback(async () => {
-    setFailed(false);
-    try {
-      await Promise.all([loadConfig(), loadSession()]);
-    } catch {
-      setFailed(true);
-    }
-  }, [loadConfig, loadSession]);
-
-  useEffect(() => {
-    boot();
-  }, [boot]);
+  const setUser = useCallback((user) => setSession({ user, stage: null }), []);
 
   useEffect(
     () =>
@@ -109,22 +97,11 @@ export function AppProvider({ children }) {
     const rate = shown === 'KHR' ? khrPerUsd : 1;
     return {
       config, loadConfig, ...session, setUser, loadSession, toast, theme, setTheme,
-      currency: shown, setCurrency, khrPerUsd, setKhrPerUsd,
+      currency: shown, setCurrency, khrPerUsd, setKhrPerUsd, firstPortfolio,
       usd: (amount, options) => money(amount === null || amount === undefined ? amount : amount * rate, shown, options),
       dataVersion, changed: () => setDataVersion((n) => n + 1),
     };
   }, [config, loadConfig, session, setUser, loadSession, toast, theme, setTheme, currency, setCurrency, khrPerUsd, dataVersion]);
-
-  if (failed) {
-    return (
-      <div className="boot">
-        <CircleAlert size={28} />
-        <p>The server cannot be reached.</p>
-        <button className="button" onClick={boot}><RefreshCw size={16} />Try again</button>
-      </div>
-    );
-  }
-  if (!config || session.loading) return <div className="boot" aria-busy="true"><RefreshCw size={22} className="spin" /></div>;
 
   return (
     <Context.Provider value={value}>
@@ -148,18 +125,24 @@ export function AppProvider({ children }) {
   );
 }
 
-// Loads data for a view and reloads it when `deps` change. Keeps showing the previous data while refreshing.
-export function useLoad(loader, deps) {
-  const [state, setState] = useState({ data: null, error: null, loading: true });
+/**
+ * Loads data for a view and reloads it when `deps` change. Keeps showing the previous data while refreshing.
+ * `loader(report)` may report how far it is; `progress` then says what is being loaded and the percentage.
+ */
+export function useLoad(label, loader, deps, initial = null) {
+  const [state, setState] = useState({ data: initial, error: null, loading: true, progress: { percent: 0, label } });
   const run = useRef(0);
   const reload = useCallback(async () => {
     const turn = ++run.current;
-    setState((previous) => ({ ...previous, loading: true }));
+    const report = (fraction, detail) => {
+      if (turn === run.current) setState((previous) => ({ ...previous, progress: { percent: Math.floor(fraction * 100), label: detail || label } }));
+    };
+    setState((previous) => ({ ...previous, loading: true, progress: { percent: 0, label } }));
     try {
-      const data = await loader();
-      if (turn === run.current) setState({ data, error: null, loading: false });
+      const data = await loader(report);
+      if (turn === run.current) setState((previous) => ({ ...previous, data, error: null, loading: false }));
     } catch (error) {
-      if (turn === run.current) setState((previous) => ({ data: previous.data, error, loading: false }));
+      if (turn === run.current) setState((previous) => ({ ...previous, error, loading: false }));
     }
   }, deps);
   useEffect(() => {
@@ -172,15 +155,58 @@ export function useLoad(loader, deps) {
 }
 
 export function usePortfolio() {
-  const { dataVersion, setKhrPerUsd } = useApp();
-  const result = useLoad(async () => {
-    const data = await api('/portfolio/summary');
+  const { dataVersion, setKhrPerUsd, firstPortfolio } = useApp();
+  const result = useLoad('Loading your portfolio', async (report) => {
+    const data = await api('/portfolio/summary', { report });
     setKhrPerUsd(data.khrPerUsd);
     return data;
-  }, [dataVersion]);
+  }, [dataVersion], firstPortfolio.current);
+  // Used for the first view only, so it can never appear for someone who signs in later.
+  useEffect(() => {
+    firstPortfolio.current = null;
+  }, []);
   useEffect(() => {
     const timer = setInterval(result.reload, 60_000);
     return () => clearInterval(timer);
   }, [result.reload]);
   return result;
+}
+
+// Follows the calculations the server runs in the background and refreshes the figures when one ends.
+export function useJobs() {
+  const { dataVersion, changed, toast } = useApp();
+  const [jobs, setJobs] = useState([]);
+  const seen = useRef(null);
+  useEffect(() => {
+    let alive = true;
+    let timer;
+    const check = async () => {
+      let next = 3000;
+      try {
+        const list = await api('/portfolio/jobs');
+        if (!alive) return;
+        setJobs(list.filter((job) => job.state === 'running'));
+        const ended = list.filter((job) => job.state !== 'running');
+        // Calculations that had ended before this page opened are already part of its figures.
+        const fresh = seen.current ? ended.filter((job) => !seen.current.has(job.id)) : [];
+        seen.current = new Set(ended.map((job) => job.id));
+        if (fresh.length) {
+          for (const job of fresh) toast(job.message || `${job.symbol} profit and loss is calculated up to today`, job.state === 'failed' ? 'error' : 'success');
+          changed();
+          return;
+        }
+        if (!list.some((job) => job.state === 'running')) return;
+        next = 700;
+      } catch {
+        if (!alive) return;
+      }
+      timer = setTimeout(check, next);
+    };
+    check();
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [dataVersion]);
+  return jobs;
 }

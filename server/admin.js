@@ -1,11 +1,12 @@
 import express from 'express';
-import { addDuration, badRequest, email, HttpError, integer, notFound, oneOf, password, text } from './http.js';
+import { nested, track } from '../shared/progress.js';
+import { addDuration, badRequest, email, HttpError, integer, notFound, oneOf, password, text, withProgress } from './http.js';
 import { hashPassword, newLicenseKey, normalizeKey, sha256 } from './crypto.js';
 import { publicUser } from './auth.js';
 
 const UNITS = ['day', 'week', 'month', 'year'];
 
-export function createAdmin({ db, settings, vault, auth, config, portfolio, market }) {
+export function createAdmin({ db, settings, vault, auth, config, portfolio, market, log = console }) {
   const router = express.Router();
   const now = () => new Date().toISOString();
 
@@ -176,10 +177,16 @@ export function createAdmin({ db, settings, vault, auth, config, portfolio, mark
     res.json(settingsView(req));
   });
 
-  router.post('/feeds/refresh', async (req, res) => {
-    await Promise.all([market.refreshCatalog({ force: true }), portfolio.refreshAll()]);
-    res.json(settingsView(req));
-  });
+  router.post('/feeds/refresh', withProgress(async (req, onProgress) => {
+    await track(
+      [
+        { label: 'Reading the stock and coin lists', weight: 2, run: (report) => market.refreshCatalog({ force: true, onProgress: nested(report) }) },
+        { label: 'Collecting prices', weight: 3, run: (report) => portfolio.refreshAll({ onProgress: nested(report) }) },
+      ],
+      onProgress,
+    );
+    return { body: settingsView(req) };
+  }, log));
 
   return router;
 }

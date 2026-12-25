@@ -93,3 +93,42 @@ export async function pool(items, size, worker) {
     }),
   );
 }
+
+export const longDate = (date) => new Date(`${date}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+
+export function describeError(error, log = console) {
+  const known = error instanceof HttpError;
+  const status = error.status || error.statusCode || 500;
+  if (status >= 500 && !known) log.error(error);
+  const message = known ? error.message : status < 500 ? 'The request could not be read' : 'Something went wrong on the server';
+  return { status, body: { error: { code: known ? error.code : 'ERROR', message } } };
+}
+
+/**
+ * For routes that take a while. Clients that accept an event stream receive { progress: { percent, label } } events and
+ * finally { status, body }; every other client gets the same plain JSON answer as before.
+ * The handler returns { status, body } and calls onProgress on the way.
+ */
+export function withProgress(handler, log) {
+  return async (req, res) => {
+    if (!req.get('Accept')?.includes('text/event-stream')) {
+      const { status = 200, body } = await handler(req, () => {});
+      return res.status(status).json(body);
+    }
+    const send = (event) => {
+      if (!res.headersSent) res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store, no-transform', 'X-Accel-Buffering': 'no' });
+      res.write(`data: ${JSON.stringify(event)}\n\n`);
+    };
+    try {
+      const { status = 200, body } = await handler(req, (progress) => send({ progress }));
+      send({ status, body });
+    } catch (error) {
+      if (!res.headersSent) throw error;
+      send(describeError(error, log));
+    }
+    return res.end();
+  };
+}
+
+// Lets pending progress reach the browser before a calculation keeps the server busy.
+export const breathe = () => new Promise((resolve) => setImmediate(resolve));

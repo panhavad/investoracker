@@ -168,4 +168,136 @@ describe('Portfolio', () => {
     assert.equal(points.at(-1).invested, 200);
     assert.equal((await history(user, 'platform:fidelity')).length, 5);
   });
+
+  test('Exchange rates: few calls at a time, and days before the feed begins are asked for only once', async () => {
+    const user = await app.activeUser(admin, 'veteran');
+    const begins = daysAgo(300);
+    app.source.khr = (date) => (date < begins ? null : 4100);
+    const calls = () => app.source.calls.filter((url) => url.includes('exchange-rate')).length;
+    let before = calls();
+    const saved = await user.post('/api/transactions', trade(app.instrument('csx', 'GTI'), 'BUY', daysAgo(1500), { quantity: 1, money: 8000 }));
+    assert.equal(saved.status, 201);
+    assert.ok(calls() - before <= 20, `${calls() - before} calls`);
+    for (let i = 0; i < 6; i++) await app.portfolio.refreshAll();
+    before = calls();
+    await app.portfolio.refreshAll();
+    assert.equal(calls() - before, 1, 'once complete, only today is read again');
+    const oldest = app.db.get("SELECT MIN(date) AS date FROM fx_rates WHERE currency = 'KHR'").date;
+    assert.ok(oldest >= begins && oldest <= daysAgo(280), oldest);
+    app.source.khr = () => 4000;
+  });
+
+  // Reads a route the way the interface does: progress events first, then the real status and body.
+  const stream = async (user, method, url, body) => {
+    const response = await user.call(method, url, body, { headers: { Accept: 'text/event-stream, application/json' } });
+    if (!response.headers.get('content-type').includes('text/event-stream')) return { response, steps: [], end: null };
+    const events = response.data.trim().split('\n\n').map((event) => JSON.parse(event.slice(6)));
+    return { response, steps: events.slice(0, -1).map((event) => event.progress), end: events.at(-1) };
+  };
+  const rising = (steps) => steps.every((step, index) => step.label && step.percent >= 0 && step.percent <= 100 && (!index || step.percent >= steps[index - 1].percent));
+
+  test('Progress: saving a purchase reports named steps up to 100% and then the normal answer', async () => {
+    const user = await app.activeUser(admin, 'patient');
+    const purchase = trade(app.instrument('csx', 'PPAP'), 'BUY', daysAgo(60), { quantity: 10, money: 140_000 });
+    const { steps, end } = await stream(user, 'POST', '/api/transactions', purchase);
+    assert.ok(rising(steps), JSON.stringify(steps));
+    assert.equal(steps[0].percent, 0);
+    assert.equal(steps.at(-1).percent, 100);
+    assert.ok(steps.some((step) => /USD\/KHR exchange rates, \d+ of \d+/.test(step.label)));
+    assert.ok(steps.some((step) => step.label.startsWith('Calculating')));
+    assert.equal(end.status, 201);
+    assert.equal((await user.get('/api/transactions')).data[0].id, end.body.id);
+  });
+
+  test('Progress: a failure keeps its status and message, whether it happens before or during the work', async () => {
+    const user = await app.activeUser(admin, 'unlucky');
+    const id = app.instrument('csx', 'PWSA');
+    const during = await stream(user, 'POST', '/api/transactions', trade(id, 'WITHDRAW', daysAgo(5), { quantity: 1, money: 5000 }));
+    assert.equal(during.end.status, 422);
+    assert.equal(during.end.body.error.code, 'NOT_ENOUGH_HELD');
+    const before = await stream(user, 'POST', '/api/transactions', { instrumentId: 999_999 });
+    assert.equal(before.response.status, 404);
+    assert.equal((await user.get('/api/transactions')).data.length, 0);
+  });
+
+  test('Progress: refreshing prices joins a running refresh and never names what others hold', async () => {
+    const user = await app.activeUser(admin, 'curious');
+    const [first, second] = await Promise.all([stream(user, 'POST', '/api/portfolio/refresh', {}), stream(admin, 'POST', '/api/portfolio/refresh', {})]);
+    for (const { steps, end } of [first, second]) {
+      assert.ok(rising(steps), JSON.stringify(steps));
+      assert.equal(steps.at(-1).percent, 100);
+      assert.deepEqual(end, { status: 200, body: { ok: true } });
+      assert.doesNotMatch(JSON.stringify(steps), /WAVE|EDIT|SELL|SPLT|AAPL|MSFT/);
+    }
+    assert.deepEqual((await user.post('/api/portfolio/refresh')).data, { ok: true }, 'clients without progress support still get JSON');
+  });
+
+  const settled = async (user) => {
+    for (let i = 0; i < 100; i++) {
+      const jobs = (await user.get('/api/portfolio/jobs')).data;
+      if (jobs.every((job) => job.state !== 'running')) return jobs;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    throw new Error('the calculation never ended');
+  };
+
+  test('Background: the entry is saved at once, then every day from the purchase to today is calculated', async () => {
+    const user = await app.activeUser(admin, 'hurried');
+    app.source.yahoo.EDIT = (date) => (date < daysAgo(3) ? 100 : 130);
+    const saved = await user.post('/api/transactions', { ...trade(app.instrument('moomoo', 'EDIT'), 'BUY', daysAgo(700), { quantity: 10, money: 1000 }), background: true });
+    assert.equal(saved.status, 201);
+    assert.equal(saved.data.job.symbol, 'EDIT');
+    assert.equal((await user.get('/api/transactions')).data.length, 1);
+    const [job] = await settled(user);
+    assert.deepEqual([job.id, job.state, job.percent, job.message], [saved.data.job.id, 'done', 100, null]);
+    const points = await history(user);
+    assert.equal(points.length, 701);
+    assert.equal(points[0].t, daysAgo(700));
+    assert.equal(points.at(-1).pnl, 300);
+    assert.equal((await admin.get('/api/portfolio/jobs')).data.some((item) => item.id === job.id), false, 'others do not see it');
+
+    const id = saved.data.id;
+    await user.put(`/api/transactions/${id}`, { ...trade(app.instrument('moomoo', 'EDIT'), 'BUY', daysAgo(10), { quantity: 10, money: 900 }), background: true });
+    await settled(user);
+    assert.equal((await history(user)).length, 11);
+    assert.equal((await summary(user)).totals.pnlUsd, 400);
+    const refused = await user.post('/api/transactions', { ...trade(app.instrument('moomoo', 'EDIT'), 'WITHDRAW', daysAgo(5), { quantity: 11, money: 900 }), background: true });
+    assert.equal(refused.code, 'NOT_ENOUGH_HELD', 'rules are still checked before saving');
+  });
+
+  test('Background: several entries in a row share one calculation, and a source outage is reported without losing the entry', async () => {
+    const user = await app.activeUser(admin, 'busy');
+    const id = app.instrument('moomoo', 'SELL');
+    const all = await Promise.all([30, 20, 10].map((days) => user.post('/api/transactions', { ...trade(id, 'BUY', daysAgo(days), { quantity: 1, money: 90 }), background: true })));
+    assert.ok(all.every((item) => item.status === 201));
+    await settled(user);
+    assert.equal((await summary(user)).totals.pnlUsd, 30);
+    app.source.down = true;
+    await user.post('/api/transactions', { ...trade(app.instrument('fidelity', 'NVDA'), 'BUY', daysAgo(30), { quantity: 1, money: 90 }), background: true });
+    const failed = (await settled(user)).find((job) => job.symbol === 'NVDA');
+    app.source.down = false;
+    assert.equal(failed.state, 'failed');
+    assert.match(failed.message, /saved.*tried again/);
+    assert.equal((await user.get('/api/transactions')).data.length, 4);
+  });
+
+  test('Time: seconds are kept and used for the coin price, and the older HH:MM form still works', async () => {
+    const user = await app.activeUser(admin, 'precise');
+    const id = app.instrument('binance', 'BTC');
+    const at = `${daysAgo(5)}T03:00:45.000Z`;
+    const quote = (await user.get(`/api/instruments/${id}/quote?date=${daysAgo(5)}&time=10:00:45&at=${at}`)).data;
+    assert.equal(quote.asOf, at);
+    await user.post('/api/transactions', { ...trade(id, 'BUY', daysAgo(5), { money: 500 }), time: '10:00:45', at });
+    await user.post('/api/transactions', trade(id, 'BUY', daysAgo(4), { money: 500 }));
+    assert.deepEqual((await user.get('/api/transactions')).data.map((row) => row.time), ['10:00', '10:00:45']);
+    for (const time of ['24:00:00', '10:00:60', '10:00 PM']) assert.equal((await user.post('/api/transactions', { ...trade(id, 'BUY', daysAgo(4), { money: 5 }), time })).status, 400, time);
+  });
+
+  test('Photo: words from a photo are matched to investments, and odd input is harmless', async () => {
+    const { data } = await admin.post('/api/instruments/match', { symbols: ['ABC', "X' OR 1=1", 7], words: ['nvidia', '%%%%'] });
+    assert.ok(data.some((row) => row.platform === 'csx' && row.symbol === 'ABC'));
+    assert.ok(data.some((row) => row.symbol === 'NVDA'));
+    assert.ok(data.every((row) => row.symbol === 'ABC' || /^nvidia/i.test(row.name)));
+    assert.equal((await admin.post('/api/instruments/match', { symbols: 'ABC' })).status, 400);
+  });
 });

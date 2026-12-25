@@ -8,6 +8,7 @@ COPY package.json package-lock.json ./
 RUN npm ci
 COPY vite.config.js ./
 COPY client ./client
+COPY shared ./shared
 RUN npm run build && npm prune --omit=dev
 
 FROM ${NODE_IMAGE}
@@ -17,6 +18,7 @@ COPY --from=build /app/package.json ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY server ./server
+COPY shared ./shared
 RUN mkdir /data && chown node:node /data
 VOLUME /data
 USER node

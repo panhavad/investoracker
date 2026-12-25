@@ -9,6 +9,7 @@ import { parsePrices } from '../prices.js';
 import { useApp, useLoad } from '../state.jsx';
 import { ago, day, localDate, money, percent, plural, price, quantity, returnOf, share, tone } from '../format.js';
 import { Donut, PnlChart } from '../components/Chart.jsx';
+import { Loader, Loading } from '../components/Loader.jsx';
 import { HoldingsTable, TradeIcon, TradesTable } from '../components/Tables.jsx';
 import { Button, Empty, Field, FormError, LoadError, Modal, PLATFORM, Segments, Tile, useAction } from '../components/ui.jsx';
 
@@ -43,20 +44,19 @@ const greeting = () => {
   return hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
 };
 
-function RefreshButton({ asTile }) {
+function useRefresh() {
   const { changed, toast } = useApp();
-  const { busy, run } = useAction();
-  const go = () => run(async () => {
+  const action = useAction();
+  const start = () => action.run(async (report) => {
     try {
-      await post('/portfolio/refresh');
+      await post('/portfolio/refresh', {}, report);
       changed();
       toast('Prices are up to date');
     } catch (error) {
       toast(error.message, 'error');
     }
   });
-  if (asTile) return <button className="quick sky" disabled={busy} onClick={go}><RefreshCw size={19} className={busy ? 'spin' : ''} />{busy ? 'Collecting' : 'Refresh prices'}</button>;
-  return <Button icon={RefreshCw} busy={busy} onClick={go}>Refresh prices</Button>;
+  return { ...action, start };
 }
 
 function Returns({ rows }) {
@@ -82,10 +82,11 @@ function Returns({ rows }) {
 
 export function Overview() {
   const { user, usd, dataVersion } = useApp();
-  const { portfolio, holdings, openTrade } = useOutletContext();
-  const recent = useLoad(() => api('/transactions'), [dataVersion]);
+  const { portfolio, holdings, openTrade, jobs } = useOutletContext();
+  const refresh = useRefresh();
+  const recent = useLoad('Loading your transactions', (report) => api('/transactions', { report }), [dataVersion]);
   if (portfolio.error && !portfolio.data) return <LoadError error={portfolio.error} retry={portfolio.reload} />;
-  if (!portfolio.data) return <p className="quiet" aria-busy="true">Loading your portfolio</p>;
+  if (!portfolio.data) return <Loading of={[portfolio]} skeleton="page" />;
   const { totals, platforms, updatedAt, refreshMinutes } = portfolio.data;
   const slices = platforms.filter((item) => item.valueUsd > 0).map((item) => ({ name: PLATFORM[item.id].short, value: item.valueUsd, color: PLATFORM[item.id].color }));
 
@@ -100,7 +101,7 @@ export function Overview() {
       <Stats totals={totals} rows={holdings} />
       <div className="columns">
         <div className="stack">
-          <PnlChart />
+          <PnlChart calculating={jobs[0]} />
           <Returns rows={holdings} />
         </div>
         <div className="stack">
@@ -109,9 +110,10 @@ export function Overview() {
             <div className="quick-grid">
               <button className="quick blue" data-tour="buy" onClick={() => openTrade('BUY')}><Plus size={19} />Add purchase</button>
               <button className="quick amber" data-tour="withdraw" onClick={() => openTrade('WITHDRAW')}><ArrowDownToLine size={19} />Withdraw money</button>
-              <RefreshButton asTile />
+              <button className="quick sky" disabled={refresh.busy} onClick={refresh.start}><RefreshCw size={19} className={refresh.busy ? 'spin' : ''} />Refresh prices</button>
               <Link className="quick purple" to="/app/transactions"><History size={19} />All transactions</Link>
             </div>
+            {refresh.busy && <Loader percent={refresh.progress.percent} label={refresh.progress.label || 'Collecting prices'} />}
           </section>
           <section className="card">
             <header className="card-head"><div><h2>Where your money is</h2><p>Share of value by platform</p></div></header>
@@ -132,7 +134,7 @@ export function Overview() {
                   <li key={row.id}><TradeIcon type={row.type} /><div><b>{row.type === 'BUY' ? 'Bought' : 'Withdrew'} {row.symbol}</b><small>{money(row.money, row.currency)}, {PLATFORM[row.platform].short}</small></div><time>{day(row.date)}</time></li>
                 ))}
               </ul>
-            ) : <p className="quiet">{recent.error ? recent.error.message : 'Purchases and withdrawals show up here.'}</p>}
+            ) : recent.data || recent.error ? <p className="quiet">{recent.error ? recent.error.message : 'Purchases and withdrawals show up here.'}</p> : <Loading of={[recent]} />}
           </section>
         </div>
       </div>
@@ -143,12 +145,12 @@ export function Overview() {
 export function Platform() {
   const { id } = useParams();
   const { portfolio, holdings, openTrade } = useOutletContext();
-  const info = useLoad(() => api('/platforms'), []);
+  const info = useLoad('Loading platform details', (report) => api('/platforms', { report }), []);
   if (!PLATFORM[id]) return <Navigate to="/app" replace />;
   const rows = holdings.filter((row) => row.platform === id);
   const totals = portfolio.data?.platforms.find((item) => item.id === id);
   const meta = info.data?.find((item) => item.id === id);
-  if (!totals) return portfolio.error ? <LoadError error={portfolio.error} retry={portfolio.reload} /> : <p className="quiet">Loading</p>;
+  if (!totals) return portfolio.error ? <LoadError error={portfolio.error} retry={portfolio.reload} /> : <Loading of={[portfolio]} skeleton="page" />;
   return (
     <>
       <div className="page-head">
@@ -174,17 +176,19 @@ export function Platform() {
 export function Holdings() {
   const { portfolio, holdings, openTrade } = useOutletContext();
   const [view, setView] = useState('open');
+  const refresh = useRefresh();
   const rows = holdings.filter((row) => view === 'all' || row.quantity > 0);
   return (
     <>
       <div className="page-head">
         <div><h2>Holdings</h2><p>Everything you own across the four platforms</p></div>
-        <div className="actions"><RefreshButton /><Button kind="primary" icon={Plus} onClick={() => openTrade('BUY')}>Add purchase</Button></div>
+        <div className="actions"><Button icon={RefreshCw} busy={refresh.busy} progress={refresh.progress} onClick={refresh.start}>Refresh prices</Button><Button kind="primary" icon={Plus} onClick={() => openTrade('BUY')}>Add purchase</Button></div>
       </div>
+      {refresh.busy && <Loader percent={refresh.progress.percent} label={refresh.progress.label || 'Collecting prices'} />}
       <Segments label="Filter" options={[{ value: 'open', label: 'Held now', icon: Wallet }, { value: 'all', label: 'Include fully withdrawn', icon: History }]} value={view} onChange={setView} />
       {portfolio.error && !portfolio.data ? <LoadError error={portfolio.error} retry={portfolio.reload} /> : (
         <section className="card flush">
-          {rows.length ? <HoldingsTable rows={rows} /> : portfolio.data && <Empty icon={Wallet} title="No holdings yet" text="Add your first purchase to start tracking it."><Button kind="primary" icon={Plus} onClick={() => openTrade('BUY')}>Add purchase</Button></Empty>}
+          {!portfolio.data ? <Loading of={[portfolio]} skeleton="rows" /> : rows.length ? <HoldingsTable rows={rows} /> : <Empty icon={Wallet} title="No holdings yet" text="Add your first purchase to start tracking it."><Button kind="primary" icon={Plus} onClick={() => openTrade('BUY')}>Add purchase</Button></Empty>}
         </section>
       )}
     </>
@@ -195,7 +199,8 @@ export function Transactions() {
   const { dataVersion } = useApp();
   const { openTrade } = useOutletContext();
   const [platform, setPlatform] = useState('all');
-  const { data, error, reload } = useLoad(() => api('/transactions'), [dataVersion]);
+  const transactions = useLoad('Loading your transactions', (report) => api('/transactions', { report }), [dataVersion]);
+  const { data, error, reload } = transactions;
   const rows = (data || []).filter((row) => platform === 'all' || row.platform === platform);
   return (
     <>
@@ -205,7 +210,7 @@ export function Transactions() {
       </div>
       <Segments label="Platform" options={[{ value: 'all', label: 'All', icon: Table2 }, ...Object.entries(PLATFORM).map(([value, item]) => ({ value, label: item.short, icon: item.icon }))]} value={platform} onChange={setPlatform} />
       {error && !data ? <LoadError error={error} retry={reload} /> : (
-        <section className="card flush">{rows.length ? <TradesTable rows={rows} /> : data && <Empty icon={History} title="No transactions here" text="Purchases and withdrawals you record are listed in this table." />}</section>
+        <section className="card flush">{!data ? <Loading of={[transactions]} skeleton="rows" /> : rows.length ? <TradesTable rows={rows} /> : <Empty icon={History} title="No transactions here" text="Purchases and withdrawals you record are listed in this table." />}</section>
       )}
     </>
   );
@@ -213,7 +218,7 @@ export function Transactions() {
 
 function PriceModal({ instrument, onClose }) {
   const { toast, changed } = useApp();
-  const { busy, error, run } = useAction();
+  const { busy, error, progress, run } = useAction();
   const file = useRef(null);
   const [mode, setMode] = useState('one');
   const [date, setDate] = useState('');
@@ -221,9 +226,9 @@ function PriceModal({ instrument, onClose }) {
   const [content, setContent] = useState('');
   const submit = (event) => {
     event.preventDefault();
-    run(async () => {
+    run(async (report) => {
       const prices = mode === 'one' ? [{ date, close: Number(close.replace(/,/g, '')) }] : parsePrices(content);
-      const { saved } = await post(`/instruments/${instrument.id}/prices`, { prices });
+      const { saved } = await post(`/instruments/${instrument.id}/prices`, { prices }, report);
       toast(`${plural(saved, 'price')} saved, chart recalculated`);
       changed();
       onClose();
@@ -248,7 +253,7 @@ function PriceModal({ instrument, onClose }) {
           )}
           <FormError error={error} />
         </div>
-        <footer><Button type="submit" kind="primary" icon={Plus} busy={busy}>Save prices</Button></footer>
+        <footer><Button type="submit" kind="primary" icon={Plus} busy={busy} progress={progress}>Save prices</Button></footer>
       </form>
     </Modal>
   );
@@ -257,13 +262,14 @@ function PriceModal({ instrument, onClose }) {
 export function Holding() {
   const id = Number(useParams().id);
   const { usd, dataVersion, changed, toast } = useApp();
-  const { holdings, portfolio, openTrade } = useOutletContext();
+  const { holdings, portfolio, openTrade, jobs } = useOutletContext();
+  const job = jobs.find((item) => item.instrumentId === id);
   const [adding, setAdding] = useState(false);
-  const info = useLoad(() => api(`/instruments/${id}`), [id, dataVersion]);
-  const trades = useLoad(() => api(`/transactions?instrumentId=${id}`), [id, dataVersion]);
-  const own = useLoad(() => api(`/instruments/${id}/prices`), [id, dataVersion]);
+  const info = useLoad('Loading the investment', (report) => api(`/instruments/${id}`, { report }), [id, dataVersion]);
+  const trades = useLoad('Loading its transactions', (report) => api(`/transactions?instrumentId=${id}`, { report }), [id, dataVersion]);
+  const own = useLoad('Loading prices you added', (report) => api(`/instruments/${id}/prices`, { report }), [id, dataVersion]);
   if (info.error && !info.data) return <LoadError error={info.error} retry={info.reload} />;
-  if (!info.data || !portfolio.data) return <p className="quiet">Loading</p>;
+  if (!info.data || !portfolio.data) return <Loading of={[portfolio, info, trades, own]} skeleton="page" />;
   const instrument = info.data;
   const row = holdings.find((item) => item.instrumentId === id);
   const gap = row && instrument.platform === 'csx' && (!instrument.firstMarketDate || row.firstDate < instrument.firstMarketDate);
@@ -289,7 +295,13 @@ export function Holding() {
           <Button kind="primary" icon={Plus} onClick={() => openTrade('BUY', { instrument })}>Add purchase</Button>
         </div>
       </div>
-      {!row ? (
+      {!row && (job || trades.data?.length > 0) ? (
+        <section className="card">
+          <Empty icon={LineChart} title={`Calculating ${instrument.symbol} profit and loss`} text="Your entry is saved. The chart appears here as soon as the prices since that day are collected.">
+            {job && <Loader percent={job.percent} label={job.label} />}
+          </Empty>
+        </section>
+      ) : !row ? (
         <section className="card"><Empty icon={LineChart} title={`No ${instrument.symbol} purchases`} text="Record a purchase to draw its chart." /></section>
       ) : (
         <>
@@ -308,8 +320,8 @@ export function Holding() {
               <Button icon={CalendarPlus} onClick={() => setAdding(true)}>Add past prices</Button>
             </div>
           )}
-          <PnlChart key={id} scope={`instrument:${id}`} trades={trades.data || []} />
-          <section className="card flush"><header className="card-head"><h2>Transactions</h2></header>{trades.data && <TradesTable rows={trades.data} showAsset={false} />}</section>
+          <PnlChart key={id} scope={`instrument:${id}`} trades={trades.data || undefined} calculating={job} />
+          <section className="card flush"><header className="card-head"><h2>Transactions</h2></header>{trades.data ? <TradesTable rows={trades.data} showAsset={false} /> : trades.error ? <LoadError error={trades.error} retry={trades.reload} /> : <Loading of={[trades]} skeleton="rows" />}</section>
           {(own.data?.length > 0 || (instrument.platform === 'csx' && !gap)) && (
             <section className="card">
               <header className="card-head"><div><h2>Prices you added</h2><p>Used only on days without a collected price</p></div><Button icon={CalendarPlus} onClick={() => setAdding(true)}>Add past prices</Button></header>

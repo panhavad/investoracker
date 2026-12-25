@@ -9,7 +9,7 @@ const STEPS = [
   { target: 'chart', title: 'Watch profit and loss', text: 'One point is stored for every day since your first purchase. Change the period, or compare value with the money you put in.' },
   { target: 'platforms', side: true, title: 'One page per platform', text: 'See Cambodia CSX, Binance, Moomoo and Fidelity NetBenefits on their own, each with its own chart.' },
   { target: 'account', side: true, title: 'Protect your account', text: 'Turn on two-factor authentication here so a stolen password is not enough to get in.' },
-  { target: 'help', title: 'See this again', text: 'This button restarts the tour whenever you want it.' },
+  { target: 'help', side: true, title: 'See this again', text: 'This button restarts the tour whenever you want it.' },
 ];
 
 export function Tour({ onDone, onNarrow }) {

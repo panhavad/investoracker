@@ -9,7 +9,14 @@
     <script src="/theme.js"></script>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="boot">
+        <img src="/icon.svg" width="44" height="44" alt="" />
+        <div class="loader" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Loading Investoracker">
+          <span id="boot-label">Loading Investoracker</span><b id="boot-percent">0%</b><i class="track"><i id="boot-bar"></i></i>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>
